@@ -9,6 +9,11 @@ from pathlib import Path
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_FALLBACK_MODELS = ("gemini-flash-lite-latest",)
 DEFAULT_LLM_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+DEFAULT_GROQ_MODELS = (
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+)
 ALLOWED_EXTENSIONS = (".pdf", ".docx", ".txt")
 TELEGRAM_FILE_LIMIT_BYTES = 20 * 1024 * 1024
 TELEGRAM_SAFE_TEXT_CHUNK = 3800
@@ -50,6 +55,9 @@ class Settings:
     llm_base_url: str = DEFAULT_LLM_BASE_URL
     llm_model: str = DEFAULT_MODEL
     llm_fallback_models: tuple[str, ...] = DEFAULT_FALLBACK_MODELS
+    groq_api_key: str = ""
+    groq_base_url: str = DEFAULT_GROQ_BASE_URL
+    groq_models: tuple[str, ...] = DEFAULT_GROQ_MODELS
     llm_timeout_seconds: float = 150.0
     llm_max_tokens: int = 4096
     llm_temperature: float = 0.7
@@ -115,12 +123,21 @@ def load_settings(*, require_llm_key: bool = True) -> Settings:
     else:
         fallbacks = tuple(part.strip() for part in fallback_raw.split(",") if part.strip())
 
+    groq_models_raw = os.getenv("GROQ_MODELS")
+    if groq_models_raw is None:
+        groq_models = DEFAULT_GROQ_MODELS
+    else:
+        groq_models = tuple(part.strip() for part in groq_models_raw.split(",") if part.strip())
+
     return Settings(
         bot_token=bot_token,
         llm_api_key=llm_api_key,
         llm_base_url=os.getenv("LLM_BASE_URL", DEFAULT_LLM_BASE_URL).strip().rstrip("/") or DEFAULT_LLM_BASE_URL,
         llm_model=os.getenv("LLM_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL,
         llm_fallback_models=fallbacks,
+        groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
+        groq_base_url=os.getenv("GROQ_BASE_URL", DEFAULT_GROQ_BASE_URL).strip().rstrip("/") or DEFAULT_GROQ_BASE_URL,
+        groq_models=groq_models,
         llm_timeout_seconds=_get_float("LLM_TIMEOUT_SECONDS", 150.0),
         llm_max_tokens=_get_int("LLM_MAX_TOKENS", 4096),
         llm_temperature=_get_float("LLM_TEMPERATURE", 0.7),

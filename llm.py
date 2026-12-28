@@ -6,6 +6,7 @@ import asyncio
 import logging
 import re
 import time
+from dataclasses import dataclass
 from typing import Any, Sequence
 
 import httpx
@@ -44,6 +45,14 @@ class _ProviderError(Exception):
         self.retryable = retryable
         self.fatal = fatal
         self.status = status
+
+
+@dataclass(frozen=True)
+class _Target:
+    provider: str
+    model: str
+    base_url: str
+    api_key: str
 
 
 RETRYABLE_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
@@ -237,16 +246,37 @@ class StyleRewriter:
                     await self._sleep(wait)
             self._last_request_at = self._clock()
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, api_key: str) -> dict[str, str]:
         return {
-            "Authorization": f"Bearer {self.settings.llm_api_key}",
+            "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
             "HTTP-Referer": self.settings.http_referer,
             "X-Title": self.settings.app_title,
         }
 
-    async def _request_once(self, model: str, messages: list[dict[str, str]], max_tokens: int) -> str:
+    def _targets(self) -> list[_Target]:
+        targets: list[_Target] = []
+        if self.settings.llm_api_key:
+            for model in self.settings.all_models:
+                targets.append(
+                    _Target("Google Gemini", model, self.settings.llm_base_url, self.settings.llm_api_key)
+                )
+        if self.settings.groq_api_key:
+            seen: set[str] = set()
+            for model in self.settings.groq_models:
+                model = model.strip()
+                if model and model not in seen:
+                    seen.add(model)
+                    targets.append(
+                        _Target("Groq", model, self.settings.groq_base_url, self.settings.groq_api_key)
+                    )
+        return targets
+
+    async def _request_once(
+        self, target: _Target, messages: list[dict[str, str]], max_tokens: int
+    ) -> str:
         await self._throttle()
+        model = target.model
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
@@ -255,9 +285,11 @@ class StyleRewriter:
         }
         if self.settings.llm_reasoning_effort:
             payload["reasoning"] = {"effort": self.settings.llm_reasoning_effort}
-        url = f"{self.settings.llm_base_url.rstrip('/')}/chat/completions"
+        url = f"{target.base_url.rstrip('/')}/chat/completions"
         try:
-            response = await self._client.post(url, headers=self._headers(), json=payload)
+            response = await self._client.post(
+                url, headers=self._headers(target.api_key), json=payload
+            )
         except httpx.TimeoutException as exc:
             raise _ProviderError(f"Tiempo de espera agotado ({model}).", retryable=True) from exc
         except httpx.HTTPError as exc:
@@ -296,34 +328,48 @@ class StyleRewriter:
         return _extract_content(data)
 
     async def _complete(self, messages: list[dict[str, str]], max_tokens: int) -> str:
-        if not self.settings.llm_api_key:
+        targets = self._targets()
+        if not targets:
             raise LLMError("El bot no tiene configurada la clave del modelo de lenguaje.")
-        models = self.settings.all_models
-        if not models:
-            raise LLMError("No hay ningún modelo configurado.")
         attempts = max(1, int(self.settings.llm_max_attempts_per_model))
         backoff = max(0.0, float(self.settings.llm_retry_backoff_seconds))
         errors: list[str] = []
-        for model in models:
+        all_fatal = True
+        dead_providers: set[str] = set()
+        for target in targets:
+            if target.provider in dead_providers:
+                continue
             for attempt in range(attempts):
                 try:
-                    result = await self._request_once(model, messages, max_tokens)
+                    result = await self._request_once(target, messages, max_tokens)
                     if not result:
-                        raise _ProviderError(f"Respuesta vacía ({model}).", retryable=True)
+                        raise _ProviderError(f"Respuesta vacía ({target.model}).", retryable=True)
                     return result
                 except _ProviderError as exc:
-                    errors.append(f"{model} intento {attempt + 1}: {exc.message}")
-                    logger.warning("Fallo del modelo %s (intento %s): %s", model, attempt + 1, exc.message)
+                    errors.append(
+                        f"{target.provider}/{target.model} intento {attempt + 1}: {exc.message}"
+                    )
+                    logger.warning(
+                        "Fallo del modelo %s/%s (intento %s): %s",
+                        target.provider,
+                        target.model,
+                        attempt + 1,
+                        exc.message,
+                    )
                     if exc.fatal:
-                        raise LLMError(
-                            "No se pudo autenticar con el proveedor del modelo. Revisa la configuración.",
-                            detail="; ".join(errors),
-                        ) from exc
+                        dead_providers.add(target.provider)
+                        break
+                    all_fatal = False
                     if not exc.retryable:
                         break
                     if attempt + 1 < attempts and backoff > 0:
                         await self._sleep(backoff * (attempt + 1))
         detail = " | ".join(errors)[-2000:]
+        if all_fatal:
+            raise LLMError(
+                "No se pudo autenticar con el proveedor del modelo. Revisa la configuración.",
+                detail=detail,
+            )
         raise LLMError(
             "El servicio de reescritura no está disponible en este momento. Inténtalo de nuevo más tarde.",
             detail=detail,

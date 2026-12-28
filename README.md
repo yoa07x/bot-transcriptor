@@ -11,6 +11,10 @@ Bot: [@SrMateoX_bot](https://t.me/SrMateoX_bot)
 - **Entrada admitida:** mensajes de texto y documentos `.pdf`, `.docx` o `.txt`.
   Todo lo demás (notas de voz, fotos, imágenes, audio, video, stickers, otros formatos y PDF
   escaneados sin texto seleccionable) se rechaza con un aviso. No hay OCR ni voz.
+- **Ejemplos desde documento:** durante `/nueva` y `/editar` (agregar ejemplos) también puedes
+  enviar un PDF, DOCX o TXT. El bot extrae el texto, lo suma a los ejemplos provisionales y
+  muestra «Documento analizado correctamente» con los botones **Agregar más** y **Terminar**.
+  Nada se guarda en la base hasta confirmar.
 - **Sin etiqueta activa fija:** ante cada texto o documento admitido el bot detecta la entrada,
   muestra las etiquetas del usuario que tengan al menos un ejemplo y pregunta con cuál transcribir.
 - **Se conserva el formato:** texto → mensajes de texto; PDF → PDF; DOCX → DOCX; TXT → TXT.
@@ -42,6 +46,11 @@ Reescritura con la API compatible con OpenAI de Google Gemini (Google AI Studio)
 - Endpoint: `https://generativelanguage.googleapis.com/v1beta/openai`
 - Principal: `gemini-3.5-flash-lite`
 - Respaldo: `gemini-flash-lite-latest`
+- Respaldo opcional Groq (`https://api.groq.com/openai/v1`): se activa con `GROQ_API_KEY` y usa
+  por defecto `llama-3.3-70b-versatile` y `llama-3.1-8b-instant` (configurables con `GROQ_MODELS`).
+
+El orden de intentos es: Gemini principal y su respaldo; si ambos fallan (por ejemplo, cuota
+diaria agotada) y Groq está configurado, prueba los modelos de Groq.
 
 `llm.py` limita las peticiones por minuto, reintenta con espera exponencial ante 429/5xx/red y
 pasa al siguiente modelo. Fragmenta documentos largos por párrafos. Las etiquetas de ejemplo se
@@ -78,7 +87,8 @@ Copy-Item .env.example .env   # rellena BOT_TOKEN y LLM_API_KEY
 ```
 
 Variables principales: `BOT_TOKEN`, `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`,
-`LLM_FALLBACK_MODELS`, `DATABASE_PATH`. En local `DATABASE_PATH=data/bot.db`; en Railway
+`LLM_FALLBACK_MODELS`, `DATABASE_PATH`. Opcionales para el respaldo Groq: `GROQ_API_KEY`,
+`GROQ_BASE_URL`, `GROQ_MODELS`. En local `DATABASE_PATH=data/bot.db`; en Railway
 `DATABASE_PATH=/data/bot.db` sobre un volumen persistente montado en `/data`.
 
 ## Pruebas
@@ -94,5 +104,6 @@ Variables principales: `BOT_TOKEN`, `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`,
    automáticamente.
 3. Agrega un volumen montado en `/data`.
 4. Define las variables `BOT_TOKEN`, `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`,
-   `LLM_FALLBACK_MODELS` y `DATABASE_PATH=/data/bot.db`.
+   `LLM_FALLBACK_MODELS` y `DATABASE_PATH=/data/bot.db`. Si tienes una clave de Groq, agrega
+   `GROQ_API_KEY` (opcional) para usarla como respaldo adicional.
 5. El proceso usa long polling (`run_polling`), no necesita dominio ni puerto público.

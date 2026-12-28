@@ -499,6 +499,87 @@ class StyleRewriterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("primary", ctx.exception.detail)
         self.assertIn("fallback", ctx.exception.detail)
 
+    async def test_usa_groq_cuando_los_modelos_de_gemini_se_agotan(self):
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            seen.append(request)
+            if "generativelanguage.googleapis.com" in str(request.url):
+                return httpx.Response(
+                    429,
+                    json={
+                        "error": {
+                            "code": 429,
+                            "message": "You exceeded your current quota",
+                            "status": "RESOURCE_EXHAUSTED",
+                        }
+                    },
+                )
+            return ok_response("desde Groq")
+
+        rw, sleeps = await self._make(
+            handler,
+            groq_api_key="g-test",
+            groq_base_url="https://api.groq.com/openai/v1",
+            groq_models=("groq-a", "groq-b"),
+            llm_max_attempts_per_model=1,
+        )
+        result = await rw.rewrite("hola", ["ejemplo"])
+        self.assertEqual(result, "desde Groq")
+        self.assertEqual(
+            [json.loads(r.content)["model"] for r in seen],
+            ["primary", "fallback", "groq-a"],
+        )
+        groq_req = seen[-1]
+        self.assertEqual(
+            str(groq_req.url), "https://api.groq.com/openai/v1/chat/completions"
+        )
+        self.assertEqual(groq_req.headers["authorization"], "Bearer g-test")
+        self.assertEqual(sleeps, [])
+
+    async def test_sin_clave_groq_no_se_intenta(self):
+        models_called: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            models_called.append(body["model"])
+            if "generativelanguage.googleapis.com" in str(request.url):
+                return httpx.Response(503, json={"error": {"message": "no disponible"}})
+            return ok_response("no debería llegar a Groq")
+
+        rw, _ = await self._make(
+            handler,
+            groq_api_key="",
+            groq_models=("groq-a",),
+            llm_max_attempts_per_model=1,
+        )
+        with self.assertRaises(LLMError):
+            await rw.rewrite("hola", ["ejemplo"])
+        self.assertEqual(models_called, ["primary", "fallback"])
+
+    async def test_error_de_autenticacion_en_gemini_pasa_a_groq(self):
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            if "generativelanguage.googleapis.com" in str(request.url):
+                return httpx.Response(401, json={"error": {"message": "API key not valid"}})
+            return ok_response("respaldo groq")
+
+        rw, _ = await self._make(
+            handler,
+            groq_api_key="g-test",
+            groq_models=("groq-a",),
+            llm_max_attempts_per_model=2,
+        )
+        self.assertEqual(await rw.rewrite("hola", ["ejemplo"]), "respaldo groq")
+        self.assertEqual(
+            [json.loads(r.content)["model"] for r in seen], ["primary", "groq-a"]
+        )
+        # Los modelos de Gemini comparten la misma clave inválida: no se reintentan.
+        self.assertTrue(all("generativelanguage" in str(r.url) for r in seen[:1]))
+
     async def test_respuesta_vacia_se_rechaza(self):
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"choices": [{"message": {"content": "   "}}]})

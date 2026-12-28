@@ -101,15 +101,18 @@ ASK_NEW_NAME = (
     "Usa /cancelar para cancelar."
 )
 CAPTURE_PROMPT = (
-    "Envía textos escritos por ti para usarlos como ejemplos de estilo. "
-    "Cada mensaje de texto que envíes se guardará como un ejemplo.\n\n"
+    "Envía textos escritos por ti (o documentos PDF, DOCX o TXT) para usarlos como ejemplos de estilo. "
+    "Cada mensaje de texto o documento admitido se guardará como un ejemplo.\n\n"
     "Cuando termines, pulsa [Listo] o envía /cancelar para cancelar."
 )
 CAPTURE_RECEIVED = (
     "Ejemplo recibido. Envía otro texto de ejemplo o pulsa [Listo] cuando termines.\n\n"
     "Usa /cancelar para cancelar."
 )
-CAPTURE_ONLY_TEXT = "Envía los ejemplos como mensajes de texto, no como documentos ni archivos."
+CAPTURE_ONLY_TEXT = (
+    "Envía los ejemplos como mensajes de texto o documentos PDF, DOCX o TXT; "
+    "no fotos, notas de voz ni stickers."
+)
 VALUE_STEP_ONLY_TEXT = "Envía el valor como mensaje de texto."
 BUTTON_STEP_ONLY_TEXT = "Usa los botones para elegir una opción."
 WARNING_CANCEL_HINT = "\n\nUsa /cancelar para cancelar."
@@ -183,6 +186,17 @@ async def _set_callback_status(
 # ------------------------------------------------------------------ teclados
 def capture_keyboard(token: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[InlineKeyboardButton("Listo", callback_data=_cb(token, "done"))]])
+
+
+def capture_document_keyboard(token: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("Agregar más", callback_data=_cb(token, "more")),
+                InlineKeyboardButton("Terminar", callback_data=_cb(token, "done")),
+            ]
+        ]
+    )
 
 
 def new_choose_keyboard(token: str) -> InlineKeyboardMarkup:
@@ -1271,6 +1285,17 @@ async def handle_config_callback(
         await _edit_or_send_final(callback, context, f"Etiqueta «{tag.name}» eliminada.")
         return
 
+    # ------------------------------------------------- captura: agregar más
+    if action == "more":
+        if session.step not in ("new_examples", "edit_add_examples"):
+            await _safe_answer(callback, "Esta acción ya no está disponible.", show_alert=True)
+            return
+        await _safe_answer(callback)
+        await _show_config_prompt(
+            callback, context, session, CAPTURE_PROMPT, capture_keyboard(token)
+        )
+        return
+
     # ------------------------------------------------------ captura: Listo
     if action == "done":
         if session.step not in ("new_examples", "edit_add_examples"):
@@ -1281,7 +1306,9 @@ async def handle_config_callback(
         ]
         if not staged:
             await _safe_answer(
-                callback, "Envía al menos un texto de ejemplo antes de pulsar Listo.", show_alert=True
+                callback,
+                "Envía al menos un ejemplo (texto o documento) antes de pulsar Listo.",
+                show_alert=True,
             )
             return
         if session.step == "new_examples":
@@ -1340,6 +1367,74 @@ async def _edit_or_send_final(callback, context: ContextTypes.DEFAULT_TYPE, text
         pass
 
 
+async def _capture_document_example(
+    context: ContextTypes.DEFAULT_TYPE,
+    session: ConfigSession,
+    message: Message,
+) -> None:
+    """Analiza un documento enviado durante la captura y lo suma como ejemplo."""
+    doc = message.document
+    if doc is None:
+        return
+    settings = get_settings(context)
+    file_name = doc.file_name or "documento"
+    ext = extension_of(file_name)
+    if ext not in ALLOWED_EXTENSIONS:
+        await show_step_prompt(context, session, REJECTED_FORMAT_TEXT)
+        return
+    if doc.file_size is not None and doc.file_size > settings.max_document_bytes:
+        await show_step_prompt(context, session, FILE_TOO_LARGE_TEXT)
+        return
+    try:
+        tg_file = await context.bot.get_file(doc.file_id)
+        if tg_file.file_size is not None and tg_file.file_size > settings.max_document_bytes:
+            await show_step_prompt(context, session, FILE_TOO_LARGE_TEXT)
+            return
+        data = bytes(await tg_file.download_as_bytearray())
+    except TelegramError:
+        await show_step_prompt(
+            context, session, "No se pudo descargar el documento desde Telegram."
+        )
+        return
+    if not data:
+        await show_step_prompt(context, session, "El archivo está vacío.")
+        return
+    if len(data) > settings.max_document_bytes:
+        await show_step_prompt(context, session, FILE_TOO_LARGE_TEXT)
+        return
+    try:
+        extracted = extract_text(data, file_name)
+    except DocumentError as exc:
+        await show_step_prompt(
+            context, session, f"No se pudo analizar el documento: {exc.user_message}"
+        )
+        return
+    example = extracted.strip()
+    if not example:
+        await show_step_prompt(context, session, "El documento no contiene texto.")
+        return
+    limit = max(1, int(settings.max_example_item_chars))
+    truncated = len(example) > limit
+    if truncated:
+        example = example[:limit].rstrip()
+    examples = session.state.get("examples")
+    if not isinstance(examples, list):
+        examples = []
+    examples.append(example)
+    session.state["examples"] = examples
+    notice = "Documento analizado correctamente y guardado como ejemplo de estilo."
+    if truncated:
+        notice += f" Se usó un fragmento de hasta {limit} caracteres."
+    await flow_prompt(
+        context,
+        session,
+        f"Documento «{file_name}»: {notice}\n\n"
+        "¿Quieres agregar más ejemplos o terminar?\n\n"
+        "Usa /cancelar para cancelar.",
+        capture_document_keyboard(session.token),
+    )
+
+
 # --------------------------------------------------- entradas durante un flujo
 async def handle_config_input(
     update: Update,
@@ -1361,6 +1456,9 @@ async def handle_config_input(
         text = message.text
 
     if step in ("new_examples", "edit_add_examples"):
+        if message.document is not None:
+            await _capture_document_example(context, session, message)
+            return
         if text is None:
             await show_step_prompt(context, session, CAPTURE_ONLY_TEXT)
             return

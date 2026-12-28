@@ -190,7 +190,7 @@ class NewTagFlowTests(BotTestCase):
         await h.press(prompt_id, label="Agregar ejemplos")
         cb = await h.press(prompt_id, label="Listo")
         self.assertTrue(cb.answers[-1]["show_alert"])
-        self.assertIn("al menos un texto", cb.answers[-1]["text"])
+        self.assertIn("al menos un ejemplo", cb.answers[-1]["text"])
         self.assertEqual(await h.db.list_tags(1), [])
         self.assertEqual((await h.db.get_config(1)).step, "new_examples")
 
@@ -199,6 +199,75 @@ class NewTagFlowTests(BotTestCase):
         tags = await h.db.list_tags(1)
         self.assertEqual([t.name for t in tags], ["Vacía"])
         self.assertEqual(await h.db.count_examples(1, tags[0].id), 1)
+
+    async def test_nueva_documentos_pdf_docx_txt_como_ejemplo(self):
+        h = self.h
+        cases = [
+            ("PDF", "muestra.pdf", ".pdf", "Ejemplo de estilo en PDF."),
+            ("DOCX", "muestra.docx", ".docx", "Ejemplo de estilo en DOCX."),
+            ("TXT", "muestra.txt", ".txt", "Ejemplo de estilo en TXT."),
+        ]
+        for i, (name, filename, ext, sample) in enumerate(cases):
+            with self.subTest(name=name):
+                data = render_document(sample, ext)
+                file_id = f"ejemplo-doc-{i}"
+                h.bot.files[file_id] = data
+                cmd, prompt_id = await self.start_manage("/nueva")
+                await h.say(name)
+                await h.press(prompt_id, label="Agregar ejemplos")
+                await h.say(
+                    document=FakeDocument(
+                        file_id, filename, "application/octet-stream", len(data)
+                    )
+                )
+                self.assertIn(
+                    "Documento analizado correctamente",
+                    h.bot.messages[prompt_id]["text"],
+                )
+                self.assertEqual(
+                    [b.text for b in h.buttons(prompt_id)], ["Agregar más", "Terminar"]
+                )
+                # Provisional: la etiqueta aún no existe.
+                self.assertIsNone(await h.db.find_tag_by_name(1, name))
+                await h.press(prompt_id, label="Terminar")
+                tag = await h.db.find_tag_by_name(1, name)
+                self.assertIsNotNone(tag)
+                examples = await h.db.list_examples(1, tag.id)
+                self.assertEqual([e.text for e in examples], [extract_text(data, filename)])
+                self.assertEqual(
+                    h.bot.messages[prompt_id]["text"], f"Etiqueta «{name}» creada."
+                )
+
+    async def test_documento_invalido_durante_captura_no_estanca_el_flujo(self):
+        h = self.h
+        cmd, prompt_id = await self.start_manage("/nueva")
+        await h.say("Con fallos")
+        await h.press(prompt_id, label="Agregar ejemplos")
+
+        scanned = render_document("", ".pdf")
+        h.bot.files["scan-example"] = scanned
+        await h.say(
+            document=FakeDocument("scan-example", "escaneado.pdf", "application/pdf", len(scanned))
+        )
+        self.assertIn("No se pudo analizar el documento", h.bot.messages[prompt_id]["text"])
+
+        h.bot.files["bad-example"] = b"esto no es un docx"
+        await h.say(
+            document=FakeDocument("bad-example", "roto.docx", "application/octet-stream", 19)
+        )
+        self.assertIn("No se pudo analizar el documento", h.bot.messages[prompt_id]["text"])
+
+        await h.say(document=FakeDocument("doc-malo", "contrato.doc", "application/msword", 10))
+        self.assertIn("Formato no admitido", h.bot.messages[prompt_id]["text"])
+        self.assertEqual((await h.db.get_config(1)).state.get("examples"), [])
+
+        await h.say("texto válido")
+        await h.press(prompt_id, label="Listo")
+        tag = await h.db.find_tag_by_name(1, "Con fallos")
+        self.assertIsNotNone(tag)
+        self.assertEqual(
+            [e.text for e in await h.db.list_examples(1, tag.id)], ["texto válido"]
+        )
 
     async def test_nueva_cancelar_limpia_todo_el_flujo(self):
         h = self.h
@@ -212,9 +281,12 @@ class NewTagFlowTests(BotTestCase):
         await h.press(prompt_id, label="Agregar ejemplos")
         ex1 = await h.say("ejemplo uno")
         ex2 = await h.say("ejemplo dos")
-        # Una entrada no válida durante el flujo también pertenece al flujo.
+        # Un documento enviado durante el flujo también pertenece al flujo.
+        h.bot.files["file-x"] = render_document("Ejemplo de estilo desde documento.", ".pdf")
         invalid = await h.say(document=FakeDocument("file-x", "x.pdf", "application/pdf", 100))
-        self.assertIn("no como documentos", h.bot.messages[prompt_id]["text"].lower())
+        self.assertIn(
+            "analizado correctamente", h.bot.messages[prompt_id]["text"].lower()
+        )
         # Un comando durante el flujo genera un aviso que también se borra.
         other_cmd = await h.say("/editar")
         reminder = h.last_bot_message()
@@ -288,23 +360,42 @@ class NewTagFlowTests(BotTestCase):
         await h.press(prompt_id, label="Agregar ejemplos")
 
         await h.say("pie de foto", media={"photo": [object()]})
-        self.assertIn("no como documentos", h.bot.messages[prompt_id]["text"])
+        self.assertIn("no fotos", h.bot.messages[prompt_id]["text"])
         await h.say(media={"voice": object()})
-        self.assertIn("no como documentos", h.bot.messages[prompt_id]["text"])
+        self.assertIn("no fotos", h.bot.messages[prompt_id]["text"])
         await h.say(media={"sticker": object()})
-        await h.say(document=FakeDocument("f2", "b.txt", "text/plain", 5))
         self.assertEqual((await h.db.get_config(1)).state.get("examples"), [])
+
+        # Un TXT válido se analiza y se guarda como ejemplo provisional.
+        h.bot.files["f2"] = "Ejemplo desde archivo.".encode("utf-8")
+        doc_msg = await h.say(document=FakeDocument("f2", "b.txt", "text/plain", 5))
+        self.assertIn("Documento analizado correctamente", h.bot.messages[prompt_id]["text"])
+        self.assertIn("agregar más ejemplos o terminar", h.bot.messages[prompt_id]["text"].lower())
+        self.assertEqual(
+            [b.text for b in h.buttons(prompt_id)], ["Agregar más", "Terminar"]
+        )
+        self.assertEqual(
+            (await h.db.get_config(1)).state.get("examples"),
+            ["Ejemplo desde archivo."],
+        )
+        self.assertEqual(await h.db.list_tags(1), [])
+        await h.press(prompt_id, label="Agregar más")
+        self.assertIn("ejemplos de estilo", h.bot.messages[prompt_id]["text"].lower())
+        self.assertEqual([b.text for b in h.buttons(prompt_id)], ["Listo"])
 
         await h.say("ejemplo real")
         self.assertEqual(
-            (await h.db.get_config(1)).state.get("examples"), ["ejemplo real"]
+            (await h.db.get_config(1)).state.get("examples"),
+            ["Ejemplo desde archivo.", "ejemplo real"],
         )
         await h.press(prompt_id, label="Listo")
         tag = await h.db.find_tag_by_name(1, "Con media")
         self.assertIsNotNone(tag)
         self.assertEqual(
-            [e.text for e in await h.db.list_examples(1, tag.id)], ["ejemplo real"]
+            [e.text for e in await h.db.list_examples(1, tag.id)],
+            ["Ejemplo desde archivo.", "ejemplo real"],
         )
+        self.assertFalse(h.bot.messages[doc_msg.message_id]["deleted"])
 
     async def test_comando_en_flujo_no_inicia_otro_ni_transcribe(self):
         h = self.h
@@ -358,6 +449,28 @@ class EditFlowTests(BotTestCase):
         self.assertIsNone(h.bot.messages[picker_id]["markup"])
         self.assertIsNone(await h.db.get_config(1))
         self.assertEqual([m["message_id"] for m in h.active_bot_messages()], [picker_id])
+
+    async def test_editar_agregar_ejemplos_desde_documento(self):
+        h = self.h
+        tag = await h.db.create_tag_with_examples(1, "Base", ["ejemplo previo"])
+        cmd, prompt_id = await self.start_manage("/editar")
+        await h.press(prompt_id, label="#Base")
+        await h.press(prompt_id, label="Agregar ejemplos")
+        data = render_document("Nuevo ejemplo desde DOCX.", ".docx")
+        h.bot.files["doc-edit"] = data
+        await h.say(
+            document=FakeDocument("doc-edit", "nuevo.docx", "application/octet-stream", len(data))
+        )
+        self.assertIn("Documento analizado correctamente", h.bot.messages[prompt_id]["text"])
+        self.assertEqual(
+            [e.text for e in await h.db.list_examples(1, tag.id)], ["ejemplo previo"]
+        )
+        await h.press(prompt_id, label="Terminar")
+        examples = await h.db.list_examples(1, tag.id)
+        self.assertEqual(
+            [e.text for e in examples], ["ejemplo previo", "Nuevo ejemplo desde DOCX."]
+        )
+        self.assertEqual(h.bot.messages[prompt_id]["text"], "Ejemplos agregados a la etiqueta «Base».")
 
     async def test_editar_renombrar_validaciones_y_exito(self):
         h = self.h
