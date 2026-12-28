@@ -55,7 +55,6 @@ from documents import (
 )
 from llm import LLMError, StyleRewriter
 from utils import (
-    TAG_NAME_MAX_LEN,
     clean_tag_name,
     extension_of,
     preview_text,
@@ -98,25 +97,108 @@ NO_TAGS_FOR_TRANSCRIBE_TEXT = (
 )
 PICK_TAG_TEXT = "¿Con qué etiqueta quieres transcribirlo?"
 ASK_NEW_NAME = (
-    "Escribe el nombre de la nueva etiqueta. Debe ser único entre tus etiquetas.\n\n"
+    "Paso 1 de 3 — Nombre de la etiqueta\n\n"
+    "Escribe el nombre de la nueva etiqueta. Debe ser único entre tus etiquetas.\n"
+    "Aún no envíes ejemplos: primero el nombre.\n\n"
     "Usa /cancelar para cancelar."
+)
+NAME_STEP_ONLY_TEXT = (
+    "Primero necesito el nombre de la etiqueta, y debe ser un mensaje de texto. "
+    "Todavía no envíes el ejemplo."
+)
+NAME_STEP_DOCUMENT_TEXT = (
+    "El documento no se guardó. Primero necesito el nombre de la etiqueta, "
+    "y debe ser un mensaje de texto."
+)
+NEW_CHOOSE_GUARD_TEXT = (
+    "El nombre «{name}» ya está confirmado. Elige una opción con los botones; "
+    "todavía no envíes ejemplos."
+)
+NEW_CHOOSE_DOCUMENT_GUARD_TEXT = (
+    "El nombre «{name}» ya está confirmado, pero el documento no se guardó: "
+    "primero elige «Agregar ejemplos» y luego envíalo de nuevo."
 )
 CAPTURE_PROMPT = (
-    "Envía textos escritos por ti (o documentos PDF, DOCX o TXT) para usarlos como ejemplos de estilo. "
-    "Cada mensaje de texto o documento admitido se guardará como un ejemplo.\n\n"
+    "Paso 3 de 3 — Ejemplos de estilo\n\n"
+    "Envía un mensaje de texto escrito por ti o un documento PDF, DOCX o TXT "
+    "para usarlos como ejemplos de estilo. Cada mensaje o documento admitido "
+    "se guardará como ejemplo.\n\n"
     "Cuando termines, pulsa [Listo] o envía /cancelar para cancelar."
-)
-CAPTURE_RECEIVED = (
-    "Ejemplo recibido. Envía otro texto de ejemplo o pulsa [Listo] cuando termines.\n\n"
-    "Usa /cancelar para cancelar."
 )
 CAPTURE_ONLY_TEXT = (
     "Envía los ejemplos como mensajes de texto o documentos PDF, DOCX o TXT; "
     "no fotos, notas de voz ni stickers."
 )
+EDIT_PICK_TEXT = (
+    "Paso 1 de 3 — Elige la etiqueta que quieres editar.\n\n"
+    "Usa /cancelar para cancelar."
+)
+DELETE_PICK_TEXT = (
+    "Paso 1 de 2 — Elige la etiqueta que quieres eliminar.\n\n"
+    "Usa /cancelar para cancelar."
+)
 VALUE_STEP_ONLY_TEXT = "Envía el valor como mensaje de texto."
 BUTTON_STEP_ONLY_TEXT = "Usa los botones para elegir una opción."
 WARNING_CANCEL_HINT = "\n\nUsa /cancelar para cancelar."
+
+
+def _session_tag_name(session: ConfigSession) -> str | None:
+    name = session.state.get("name")
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    return None
+
+
+def new_choose_text(name: str) -> str:
+    return (
+        f"Paso 2 de 3 — ¿Quieres agregar textos de ejemplo a la etiqueta «{name}» "
+        "o crearla sin ejemplos?\n\n"
+        "Elige una opción con los botones. Todavía no envíes ejemplos.\n\n"
+        "Usa /cancelar para cancelar."
+    )
+
+
+def capture_prompt(session: ConfigSession) -> str:
+    name = _session_tag_name(session)
+    if name is None:
+        return CAPTURE_PROMPT
+    title = "Ejemplos de estilo" if session.step == "new_examples" else "Agregar ejemplos"
+    return CAPTURE_PROMPT.replace(
+        "Paso 3 de 3 — Ejemplos de estilo",
+        f"Paso 3 de 3 — {title} para «{name}»",
+        1,
+    )
+
+
+def example_added_text(session: ConfigSession) -> str:
+    name = _session_tag_name(session)
+    target = f" para «{name}»" if name else ""
+    return (
+        f"Paso 3 de 3 — Ejemplo agregado correctamente{target}.\n\n"
+        "¿Quieres agregar más ejemplos o terminar?\n\n"
+        "Usa /cancelar para cancelar."
+    )
+
+
+def edit_action_text(name: str) -> str:
+    return (
+        f"Paso 2 de 3 — ¿Qué quieres hacer con la etiqueta «{name}»?\n\n"
+        "Usa /cancelar para cancelar."
+    )
+
+
+def rename_prompt_text(name: str) -> str:
+    return (
+        f"Paso 3 de 3 — Nuevo nombre para «{name}»\n\n"
+        f"Envía el nuevo nombre para la etiqueta «{name}».{WARNING_CANCEL_HINT}"
+    )
+
+
+def delete_confirm_text(name: str) -> str:
+    return (
+        f"Paso 2 de 2 — ¿Seguro que quieres eliminar la etiqueta «{name}»? "
+        "Se eliminarán también todos sus ejemplos."
+    )
 
 
 # ------------------------------------------------------------------ utilidades
@@ -308,6 +390,7 @@ def build_delete_examples_view(
         ]
     )
     text = (
+        f"Paso 3 de 3 — Eliminar ejemplos de «{tag.name}»\n\n"
         f"Selecciona los ejemplos que quieres eliminar de «{tag.name}». "
         "Pulsa «Confirmar eliminación» cuando termines.\n\n"
         "Usa /cancelar para descartar."
@@ -365,6 +448,30 @@ async def flow_prompt(
     return sent.message_id
 
 
+async def _replace_with_example_confirmation(
+    context: ContextTypes.DEFAULT_TYPE,
+    session: ConfigSession,
+    text: str,
+) -> int:
+    """Envía una confirmación nueva y visible, y retira el mensaje anterior."""
+    old_prompt_id = session.state.get("prompt_id")
+    new_prompt_id = await flow_prompt(
+        context,
+        session,
+        text,
+        capture_document_keyboard(session.token),
+        edit=False,
+    )
+    if isinstance(old_prompt_id, int) and old_prompt_id != new_prompt_id:
+        try:
+            await context.bot.delete_message(
+                chat_id=session.chat_id, message_id=old_prompt_id
+            )
+        except TelegramError:
+            pass
+    return new_prompt_id
+
+
 async def show_step_prompt(
     context: ContextTypes.DEFAULT_TYPE,
     session: ConfigSession,
@@ -376,7 +483,7 @@ async def show_step_prompt(
     token = session.token
 
     if step in ("new_examples", "edit_add_examples"):
-        await flow_prompt(context, session, prefix + CAPTURE_PROMPT, capture_keyboard(token))
+        await flow_prompt(context, session, prefix + capture_prompt(session), capture_keyboard(token))
         return
 
     if step == "nueva_name":
@@ -384,13 +491,11 @@ async def show_step_prompt(
         return
 
     if step == "new_choose":
-        name = str(session.state.get("name", ""))
+        name = _session_tag_name(session) or ""
         await flow_prompt(
             context,
             session,
-            prefix
-            + f"¿Quieres agregar textos de ejemplo a la etiqueta «{name}» o crearla sin ejemplos?\n\n"
-            "Usa /cancelar para cancelar.",
+            prefix + new_choose_text(name),
             new_choose_keyboard(token),
         )
         return
@@ -402,15 +507,11 @@ async def show_step_prompt(
             await flow_prompt(context, session, prefix + "Todavía no tienes etiquetas.", None)
             return
         action = "et" if step == "edit_pick_tag" else "dt"
-        question = (
-            "Elige la etiqueta que quieres editar."
-            if step == "edit_pick_tag"
-            else "Elige la etiqueta que quieres eliminar."
-        )
+        question = EDIT_PICK_TEXT if step == "edit_pick_tag" else DELETE_PICK_TEXT
         await flow_prompt(
             context,
             session,
-            prefix + question + "\n\nUsa /cancelar para cancelar.",
+            prefix + question,
             tag_picker_keyboard(tags, token, action),
         )
         return
@@ -427,8 +528,7 @@ async def show_step_prompt(
         await flow_prompt(
             context,
             session,
-            prefix
-            + f"¿Qué quieres hacer con la etiqueta «{tag.name}»?\n\nUsa /cancelar para cancelar.",
+            prefix + edit_action_text(tag.name),
             edit_action_keyboard(token),
         )
         return
@@ -441,8 +541,7 @@ async def show_step_prompt(
         await flow_prompt(
             context,
             session,
-            prefix
-            + f"Envía el nuevo nombre para la etiqueta «{tag.name}».{WARNING_CANCEL_HINT}",
+            prefix + rename_prompt_text(tag.name),
             None,
         )
         return
@@ -468,16 +567,14 @@ async def show_step_prompt(
             await flow_prompt(
                 context,
                 session,
-                prefix + f"¿Eliminar los ejemplos seleccionados de «{tag.name}»?",
+                prefix + f"Paso 3 de 3 — ¿Eliminar los ejemplos seleccionados de «{tag.name}»?",
                 edit_delete_confirm_keyboard(token),
             )
         else:
             await flow_prompt(
                 context,
                 session,
-                prefix
-                + f"¿Seguro que quieres eliminar la etiqueta «{tag.name}»? "
-                "Se eliminarán también todos sus ejemplos.",
+                prefix + delete_confirm_text(tag.name),
                 delete_tag_confirm_keyboard(token),
             )
         return
@@ -575,11 +672,11 @@ async def cmd_manage(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
         if command == "editar":
             step = "edit_pick_tag"
-            prompt_text = "Elige la etiqueta que quieres editar.\n\nUsa /cancelar para cancelar."
+            prompt_text = EDIT_PICK_TEXT
             action = "et"
         else:
             step = "del_pick_tag"
-            prompt_text = "Elige la etiqueta que quieres eliminar.\n\nUsa /cancelar para cancelar."
+            prompt_text = DELETE_PICK_TEXT
             action = "dt"
 
         # Se crea la sesión primero para conocer el token y luego se muestra el teclado.
@@ -1022,7 +1119,7 @@ async def handle_config_callback(
                 callback,
                 context,
                 session,
-                f"¿Qué quieres hacer con la etiqueta «{tag.name}»?\n\nUsa /cancelar para cancelar.",
+                edit_action_text(tag.name),
                 edit_action_keyboard(token),
             )
         else:
@@ -1031,8 +1128,7 @@ async def handle_config_callback(
                 callback,
                 context,
                 session,
-                f"¿Seguro que quieres eliminar la etiqueta «{tag.name}»? "
-                "Se eliminarán también todos sus ejemplos.",
+                delete_confirm_text(tag.name),
                 delete_tag_confirm_keyboard(token),
             )
         return
@@ -1053,7 +1149,7 @@ async def handle_config_callback(
             session.state["examples"] = []
             await _safe_answer(callback)
             await _show_config_prompt(
-                callback, context, session, CAPTURE_PROMPT, capture_keyboard(token)
+                callback, context, session, capture_prompt(session), capture_keyboard(token)
             )
             return
         # Crear sin ejemplos (commit)
@@ -1095,7 +1191,7 @@ async def handle_config_callback(
             session.state["examples"] = []
             await _safe_answer(callback)
             await _show_config_prompt(
-                callback, context, session, CAPTURE_PROMPT, capture_keyboard(token)
+                callback, context, session, capture_prompt(session), capture_keyboard(token)
             )
             return
         if action == "erename":
@@ -1105,7 +1201,7 @@ async def handle_config_callback(
                 callback,
                 context,
                 session,
-                f"Envía el nuevo nombre para la etiqueta «{tag.name}».{WARNING_CANCEL_HINT}",
+                rename_prompt_text(tag.name),
             )
             return
         examples = await db.list_examples(user_id, tag.id)
@@ -1208,7 +1304,7 @@ async def handle_config_callback(
             callback,
             context,
             session,
-            f"¿Eliminar los ejemplos seleccionados de «{tag.name}»?",
+            f"Paso 3 de 3 — ¿Eliminar los ejemplos seleccionados de «{tag.name}»?",
             edit_delete_confirm_keyboard(token),
         )
         return
@@ -1293,7 +1389,7 @@ async def handle_config_callback(
             return
         await _safe_answer(callback)
         await _show_config_prompt(
-            callback, context, session, CAPTURE_PROMPT, capture_keyboard(token)
+            callback, context, session, capture_prompt(session), capture_keyboard(token)
         )
         return
 
@@ -1368,25 +1464,6 @@ async def _edit_or_send_final(callback, context: ContextTypes.DEFAULT_TYPE, text
         pass
 
 
-async def _default_tag_name_from_filename(
-    db: Database, user_id: int, file_name: str
-) -> str:
-    base = file_name.replace("\\", "/").rsplit("/", 1)[-1]
-    stem = base.rsplit(".", 1)[0] if "." in base else base
-    stem = " ".join(stem.replace("_", " ").split())[:TAG_NAME_MAX_LEN].strip()
-    cleaned, error = clean_tag_name(stem)
-    if error or not cleaned:
-        cleaned = "Mi estilo"
-    base = cleaned[:TAG_NAME_MAX_LEN].rstrip() or "Mi estilo"
-    candidate = base
-    counter = 2
-    while await db.find_tag_by_name(user_id, candidate) is not None:
-        suffix = f" {counter}"
-        candidate = base[: TAG_NAME_MAX_LEN - len(suffix)].rstrip() + suffix
-        counter += 1
-    return candidate
-
-
 async def _capture_document_example(
     context: ContextTypes.DEFAULT_TYPE,
     session: ConfigSession,
@@ -1396,7 +1473,6 @@ async def _capture_document_example(
     doc = message.document
     if doc is None:
         return
-    db = get_db(context)
     settings = get_settings(context)
     file_name = doc.file_name or "documento"
     ext = extension_of(file_name)
@@ -1438,45 +1514,26 @@ async def _capture_document_example(
     truncated = len(example) > limit
     if truncated:
         example = example[:limit].rstrip()
-    early_step = session.step in ("nueva_name", "new_choose")
-    if early_step:
-        if session.step == "nueva_name" or not isinstance(session.state.get("name"), str):
-            session.state["name"] = await _default_tag_name_from_filename(
-                db, session.user_id, file_name
-            )
-        session.step = "new_examples"
-        session.state["examples"] = []
     examples = session.state.get("examples")
     if not isinstance(examples, list):
         examples = []
     examples.append(example)
     session.state["examples"] = examples
-    notice = "Documento analizado correctamente y guardado como ejemplo de estilo."
+    name = _session_tag_name(session)
+    target = f" para «{name}»" if name else ""
+    notice = (
+        f"Paso 3 de 3 — Documento analizado correctamente y guardado como ejemplo "
+        f"de estilo{target}."
+    )
     if truncated:
         notice += f" Se usó un fragmento de hasta {limit} caracteres."
-    if session.step == "new_examples" and early_step:
-        name = session.state.get("name")
-        if isinstance(name, str) and name.strip():
-            notice += f" Etiqueta: «{name}»."
-    # Quita los botones del mensaje anterior y envía una confirmación nueva y visible.
-    prompt_id = session.state.get("prompt_id")
-    if isinstance(prompt_id, int):
-        try:
-            await context.bot.edit_message_text(
-                chat_id=session.chat_id,
-                message_id=prompt_id,
-                text="Documento recibido.",
-            )
-        except TelegramError:
-            pass
-    await flow_prompt(
+    await _replace_with_example_confirmation(
         context,
         session,
-        f"Documento «{file_name}»: {notice}\n\n"
+        f"{notice}\n\n"
+        f"Documento: «{file_name}».\n\n"
         "¿Quieres agregar más ejemplos o terminar?\n\n"
         "Usa /cancelar para cancelar.",
-        capture_document_keyboard(session.token),
-        edit=False,
     )
 
 
@@ -1520,34 +1577,34 @@ async def handle_config_input(
             examples = []
         examples.append(example)
         session.state["examples"] = examples
-        await flow_prompt(
-            context, session, CAPTURE_RECEIVED, capture_keyboard(session.token)
+        await _replace_with_example_confirmation(
+            context, session, example_added_text(session)
         )
         return
 
     if step == "nueva_name":
-        if message.document is not None:
-            await _capture_document_example(context, session, message)
-            return
         if text is None:
-            await show_step_prompt(context, session, VALUE_STEP_ONLY_TEXT)
+            warning = (
+                NAME_STEP_DOCUMENT_TEXT
+                if message.document is not None
+                else NAME_STEP_ONLY_TEXT
+            )
+            await show_step_prompt(context, session, warning)
             return
         name, error = clean_tag_name(text)
         if error or not name:
-            await flow_prompt(
+            await show_step_prompt(
                 context,
                 session,
-                f"No se pudo usar ese nombre: {error or 'nombre inválido.'}\n\n{ASK_NEW_NAME}",
-                None,
+                f"No se pudo usar ese nombre: {error or 'nombre inválido.'}",
             )
             return
         existing = await db.find_tag_by_name(user_id, name)
         if existing is not None:
-            await flow_prompt(
+            await show_step_prompt(
                 context,
                 session,
-                "Ya tienes una etiqueta con ese nombre. Envía otro nombre.\n\nUsa /cancelar para cancelar.",
-                None,
+                "Ya tienes una etiqueta con ese nombre. Envía otro nombre.",
             )
             return
         session.state["name"] = name
@@ -1555,8 +1612,7 @@ async def handle_config_input(
         await flow_prompt(
             context,
             session,
-            f"¿Quieres agregar textos de ejemplo a la etiqueta «{name}» o crearla sin ejemplos?\n\n"
-            "Usa /cancelar para cancelar.",
+            new_choose_text(name),
             new_choose_keyboard(session.token),
         )
         return
@@ -1572,12 +1628,10 @@ async def handle_config_input(
             return
         new_name, error = clean_tag_name(text)
         if error or not new_name:
-            await flow_prompt(
+            await show_step_prompt(
                 context,
                 session,
-                f"No se pudo usar ese nombre: {error or 'nombre inválido.'}\n\n"
-                f"Envía otro nombre para la etiqueta «{tag.name}».{WARNING_CANCEL_HINT}",
-                None,
+                f"No se pudo usar ese nombre: {error or 'nombre inválido.'}",
             )
             return
         existing = await db.find_tag_by_name(user_id, new_name)
@@ -1586,22 +1640,15 @@ async def handle_config_input(
                 msg = "Ese es el nombre actual. Envía un nombre diferente."
             else:
                 msg = "Ya tienes una etiqueta con ese nombre. Envía otro nombre."
-            await flow_prompt(
-                context,
-                session,
-                msg + f"\n\nEnvía el nuevo nombre para la etiqueta «{tag.name}».{WARNING_CANCEL_HINT}",
-                None,
-            )
+            await show_step_prompt(context, session, msg)
             return
         try:
             renamed = await db.rename_tag(user_id, tag.id, new_name)
         except DuplicateTagError:
-            await flow_prompt(
+            await show_step_prompt(
                 context,
                 session,
-                f"Ya tienes una etiqueta con ese nombre. Envía otro nombre.\n\n"
-                f"Envía el nuevo nombre para la etiqueta «{tag.name}».{WARNING_CANCEL_HINT}",
-                None,
+                "Ya tienes una etiqueta con ese nombre. Envía otro nombre.",
             )
             return
         except NotFoundError:
@@ -1613,10 +1660,13 @@ async def handle_config_input(
         return
 
     if step == "new_choose":
-        if message.document is not None:
-            await _capture_document_example(context, session, message)
-            return
-        await show_step_prompt(context, session, BUTTON_STEP_ONLY_TEXT)
+        name = _session_tag_name(session) or ""
+        warning = (
+            NEW_CHOOSE_DOCUMENT_GUARD_TEXT.format(name=name)
+            if message.document is not None
+            else NEW_CHOOSE_GUARD_TEXT.format(name=name)
+        )
+        await show_step_prompt(context, session, warning)
         return
 
     # Pasos que esperan botones: cualquier texto se responde recordando el paso.

@@ -102,10 +102,12 @@ class NewTagFlowTests(BotTestCase):
     async def test_nueva_con_ejemplos_compromete_al_final(self):
         h = self.h
         cmd, prompt_id = await self.start_manage("/nueva")
+        self.assertIn("Paso 1 de 3", h.bot.messages[prompt_id]["text"])
         self.assertIn("nombre de la nueva etiqueta", h.bot.messages[prompt_id]["text"])
         self.assertIsNone(h.bot.messages[prompt_id]["markup"])
 
         await h.say("Mi estilo")
+        self.assertIn("Paso 2 de 3", h.bot.messages[prompt_id]["text"])
         self.assertIn("«Mi estilo»", h.bot.messages[prompt_id]["text"])
         self.assertEqual(await h.db.list_tags(1), [])
         self.assertEqual((await h.db.get_config(1)).step, "new_choose")
@@ -114,15 +116,28 @@ class NewTagFlowTests(BotTestCase):
         )
 
         await h.press(prompt_id, label="Agregar ejemplos")
-        self.assertIn("ejemplos de estilo", h.bot.messages[prompt_id]["text"].lower())
+        capture_text = h.bot.messages[prompt_id]["text"]
+        self.assertIn("Paso 3 de 3", capture_text)
+        self.assertIn("«Mi estilo»", capture_text)
+        self.assertIn("ejemplos de estilo", capture_text.lower())
         self.assertEqual([b.text for b in h.buttons(prompt_id)], ["Listo"])
 
         e1 = await h.say("Hola, soy así.")
-        e2 = await h.say("Escribo corto y directo.")
-        self.assertEqual(await h.db.list_tags(1), [])  # nada guardado aún
-        self.assertIn("Ejemplo recibido", h.bot.messages[prompt_id]["text"])
+        conf1 = h.last_bot_message()
+        self.assertIn("Ejemplo agregado correctamente", conf1["text"])
+        self.assertIn("«Mi estilo»", conf1["text"])
+        self.assertEqual([b.text for b in h.buttons(conf1["message_id"])], ["Agregar más", "Terminar"])
+        self.assertTrue(h.bot.messages[prompt_id]["deleted"])
 
-        cb = await h.press(prompt_id, label="Listo")
+        e2 = await h.say("Escribo corto y directo.")
+        conf2 = h.last_bot_message()
+        self.assertIn("Ejemplo agregado correctamente", conf2["text"])
+        self.assertEqual([b.text for b in h.buttons(conf2["message_id"])], ["Agregar más", "Terminar"])
+        self.assertTrue(h.bot.messages[conf1["message_id"]]["deleted"])
+        self.assertEqual(await h.db.list_tags(1), [])  # nada guardado aún
+
+        prompt_id = conf2["message_id"]
+        cb = await h.press(prompt_id, label="Terminar")
         tags = await h.db.list_tags(1)
         self.assertEqual([t.name for t in tags], ["Mi estilo"])
         exs = await h.db.list_examples(1, tags[0].id)
@@ -195,7 +210,9 @@ class NewTagFlowTests(BotTestCase):
         self.assertEqual((await h.db.get_config(1)).step, "new_examples")
 
         await h.say("Ahora sí")
-        await h.press(prompt_id, label="Listo")
+        confirm = h.last_bot_message()
+        self.assertIn("Ejemplo agregado correctamente", confirm["text"])
+        await h.press(confirm["message_id"], label="Terminar")
         tags = await h.db.list_tags(1)
         self.assertEqual([t.name for t in tags], ["Vacía"])
         self.assertEqual(await h.db.count_examples(1, tags[0].id), 1)
@@ -239,60 +256,84 @@ class NewTagFlowTests(BotTestCase):
                     h.bot.messages[prompt_id]["text"], f"Etiqueta «{name}» creada."
                 )
 
-    async def test_documento_antes_del_nombre_crea_etiqueta_desde_archivo(self):
+    async def test_documento_en_paso_1_no_se_usa_como_nombre(self):
         h = self.h
         cmd, prompt_id = await self.start_manage("/nueva")
         data = render_document("Ejemplo de estilo temprano.", ".txt")
         h.bot.files["doc-early"] = data
         await h.say(
-            document=FakeDocument("doc-early", "mi estilo.txt", "text/plain", len(data))
+            document=FakeDocument(
+                "doc-early", "El infierno verde en Cuba.txt", "text/plain", len(data)
+            )
+        )
+        session = await h.db.get_config(1)
+        self.assertEqual(session.step, "nueva_name")
+        self.assertIsNone(session.state.get("name"))
+        self.assertFalse(session.state.get("examples"))
+        self.assertEqual(await h.db.list_tags(1), [])
+        text = h.bot.messages[prompt_id]["text"]
+        self.assertIn("Paso 1 de 3", text)
+        self.assertIn("Primero necesito el nombre", text)
+        self.assertIn("Escribe el nombre", text)
+        self.assertEqual(h.buttons(prompt_id), [])
+
+        # El nombre sigue siendo el que escribe el usuario, no el archivo.
+        await h.say("humor")
+        session = await h.db.get_config(1)
+        self.assertEqual(session.step, "new_choose")
+        self.assertEqual(session.state["name"], "humor")
+        self.assertIn("«humor»", h.bot.messages[prompt_id]["text"])
+
+    async def test_paso_2_exige_boton_y_conserva_nombre_humor(self):
+        h = self.h
+        cmd, prompt_id = await self.start_manage("/nueva")
+        await h.say("humor")
+        self.assertEqual((await h.db.get_config(1)).step, "new_choose")
+        self.assertEqual((await h.db.get_config(1)).state["name"], "humor")
+
+        filename = "El infierno verde en Cuba. Crónica.txt"
+        data = render_document("Ejemplo de estilo desde archivo.", ".txt")
+        h.bot.files["doc-humor"] = data
+        # Enviar el documento antes de pulsar el botón no lo consume ni cambia el nombre.
+        await h.say(
+            document=FakeDocument("doc-humor", filename, "text/plain", len(data))
+        )
+        session = await h.db.get_config(1)
+        self.assertEqual(session.step, "new_choose")
+        self.assertEqual(session.state["name"], "humor")
+        self.assertFalse(session.state.get("examples"))
+        self.assertEqual(await h.db.list_tags(1), [])
+        text = h.bot.messages[prompt_id]["text"]
+        self.assertIn("Paso 2 de 3", text)
+        self.assertIn("ya está confirmado", text.lower())
+        self.assertIn("no se guardó", text.lower())
+        self.assertIn("«humor»", text)
+        self.assertEqual(
+            [b.text for b in h.buttons(prompt_id)], ["Agregar ejemplos", "Crear sin ejemplos"]
+        )
+
+        # Ahora sí elige agregar ejemplos y vuelve a enviar el documento.
+        await h.press(prompt_id, label="Agregar ejemplos")
+        self.assertEqual((await h.db.get_config(1)).step, "new_examples")
+        await h.say(
+            document=FakeDocument("doc-humor", filename, "text/plain", len(data))
         )
         confirm = h.last_bot_message()
         self.assertIn("Documento analizado correctamente", confirm["text"])
-        self.assertIn("«mi estilo»", confirm["text"])
+        self.assertIn("«humor»", confirm["text"])
         self.assertIn("agregar más ejemplos o terminar", confirm["text"].lower())
         self.assertEqual(
             [b.text for b in h.buttons(confirm["message_id"])], ["Agregar más", "Terminar"]
         )
-        session = await h.db.get_config(1)
-        self.assertEqual(session.step, "new_examples")
-        self.assertEqual(session.state["name"], "mi estilo")
-        self.assertEqual(session.state["examples"], ["Ejemplo de estilo temprano."])
-        self.assertEqual(await h.db.list_tags(1), [])
-        self.assertIn("Documento recibido.", h.bot.messages[prompt_id]["text"])
-        self.assertEqual(h.buttons(prompt_id), [])
+        self.assertIsNone(await h.db.find_tag_by_name(1, "humor"))
 
         await h.press(confirm["message_id"], label="Terminar")
-        tag = await h.db.find_tag_by_name(1, "mi estilo")
+        tag = await h.db.find_tag_by_name(1, "humor")
         self.assertIsNotNone(tag)
+        self.assertIsNone(await h.db.find_tag_by_name(1, "El infierno verde en Cuba. Crónica"))
         self.assertEqual(
             [e.text for e in await h.db.list_examples(1, tag.id)],
-            ["Ejemplo de estilo temprano."],
-        )
-
-    async def test_documento_despues_del_nombre_sin_pulsar_boton(self):
-        h = self.h
-        cmd, prompt_id = await self.start_manage("/nueva")
-        await h.say("Mi doc")
-        self.assertEqual((await h.db.get_config(1)).step, "new_choose")
-        data = render_document("Ejemplo desde PDF temprano.", ".pdf")
-        h.bot.files["doc-choose"] = data
-        await h.say(
-            document=FakeDocument("doc-choose", "muestra.pdf", "application/pdf", len(data))
-        )
-        confirm = h.last_bot_message()
-        self.assertIn("Documento analizado correctamente", confirm["text"])
-        self.assertIn("«Mi doc»", confirm["text"])
-        session = await h.db.get_config(1)
-        self.assertEqual(session.step, "new_examples")
-        self.assertEqual(session.state["name"], "Mi doc")
-        self.assertEqual(session.state["examples"], ["Ejemplo desde PDF temprano."])
-        await h.press(confirm["message_id"], label="Terminar")
-        tag = await h.db.find_tag_by_name(1, "Mi doc")
-        self.assertIsNotNone(tag)
-        self.assertEqual(
-            [e.text for e in await h.db.list_examples(1, tag.id)],
-            ["Ejemplo desde PDF temprano."],
+            [extract_text(data, filename)],
         )
 
     async def test_documento_invalido_durante_captura_no_estanca_el_flujo(self):
@@ -319,7 +360,9 @@ class NewTagFlowTests(BotTestCase):
         self.assertEqual((await h.db.get_config(1)).state.get("examples"), [])
 
         await h.say("texto válido")
-        await h.press(prompt_id, label="Listo")
+        confirm = h.last_bot_message()
+        self.assertIn("Ejemplo agregado correctamente", confirm["text"])
+        await h.press(confirm["message_id"], label="Terminar")
         tag = await h.db.find_tag_by_name(1, "Con fallos")
         self.assertIsNotNone(tag)
         self.assertEqual(
@@ -414,7 +457,8 @@ class NewTagFlowTests(BotTestCase):
         await h.say("Con media")
         self.assertEqual((await h.db.get_config(1)).step, "new_choose")
         await h.say("pie de foto", media={"photo": [object()]})
-        self.assertIn("Usa los botones", h.bot.messages[prompt_id]["text"])
+        self.assertIn("Paso 2 de 3", h.bot.messages[prompt_id]["text"])
+        self.assertIn("ya está confirmado", h.bot.messages[prompt_id]["text"].lower())
         self.assertEqual((await h.db.get_config(1)).step, "new_choose")
         await h.press(prompt_id, label="Agregar ejemplos")
 
@@ -448,7 +492,8 @@ class NewTagFlowTests(BotTestCase):
             (await h.db.get_config(1)).state.get("examples"),
             ["Ejemplo desde archivo.", "ejemplo real"],
         )
-        await h.press(prompt_id, label="Listo")
+        final_confirm = h.last_bot_message()
+        await h.press(final_confirm["message_id"], label="Terminar")
         tag = await h.db.find_tag_by_name(1, "Con media")
         self.assertIsNotNone(tag)
         self.assertEqual(
@@ -492,23 +537,32 @@ class EditFlowTests(BotTestCase):
         )
 
         await h.press(picker_id, label="Agregar ejemplos")
+        self.assertIn("Paso 3 de 3", h.bot.messages[picker_id]["text"])
+        self.assertIn("«Estilo»", h.bot.messages[picker_id]["text"])
         self.assertEqual([b.text for b in h.buttons(picker_id)], ["Listo"])
         await h.say("Nuevo uno")
+        conf1 = h.last_bot_message()
+        self.assertIn("Ejemplo agregado correctamente", conf1["text"])
+        self.assertTrue(h.bot.messages[picker_id]["deleted"])
         await h.say("Nuevo dos")
+        conf2 = h.last_bot_message()
+        self.assertIn("Ejemplo agregado correctamente", conf2["text"])
+        self.assertTrue(h.bot.messages[conf1["message_id"]]["deleted"])
         self.assertEqual(await h.db.count_examples(1, tag.id), 1)  # aún sin guardar
 
-        await h.press(picker_id, label="Listo")
+        final_id = conf2["message_id"]
+        await h.press(final_id, label="Terminar")
         self.assertEqual(await h.db.count_examples(1, tag.id), 3)
         self.assertEqual(
             [e.text for e in await h.db.list_examples(1, tag.id)],
             ["Base", "Nuevo uno", "Nuevo dos"],
         )
         self.assertEqual(
-            h.bot.messages[picker_id]["text"], "Ejemplos agregados a la etiqueta «Estilo»."
+            h.bot.messages[final_id]["text"], "Ejemplos agregados a la etiqueta «Estilo»."
         )
-        self.assertIsNone(h.bot.messages[picker_id]["markup"])
+        self.assertIsNone(h.bot.messages[final_id]["markup"])
         self.assertIsNone(await h.db.get_config(1))
-        self.assertEqual([m["message_id"] for m in h.active_bot_messages()], [picker_id])
+        self.assertEqual([m["message_id"] for m in h.active_bot_messages()], [final_id])
 
     async def test_editar_agregar_ejemplos_desde_documento(self):
         h = self.h
@@ -721,7 +775,8 @@ class EditFlowTests(BotTestCase):
         await h.press(picker_id, label="#Vacía")
         await h.press(picker_id, label="Agregar ejemplos")
         await h.say("Primer ejemplo")
-        await h.press(picker_id, label="Listo")
+        confirm = h.last_bot_message()
+        await h.press(confirm["message_id"], label="Terminar")
         self.assertEqual(await h.db.count_examples(1, (await h.db.find_tag_by_name(1, "Vacía")).id), 1)
 
 
@@ -1267,7 +1322,7 @@ class UserIsolationTests(BotTestCase):
         self.assertTrue(cb.answers[-1]["show_alert"])
         self.assertIn("ya no está disponible", cb.answers[-1]["text"])
         self.assertEqual((await h.db.get_config(1)).step, "edit_pick_tag")
-        self.assertEqual(h.bot.messages[p1]["text"], "Elige la etiqueta que quieres editar.\n\nUsa /cancelar para cancelar.")
+        self.assertEqual(h.bot.messages[p1]["text"], botmod.EDIT_PICK_TEXT)
 
         # El dueño sigue adelante y el usuario 2 no logra borrar nada.
         await h.press(p1, label="#Secreta", user_id=1)

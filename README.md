@@ -11,12 +11,12 @@ Bot: [@SrMateoX_bot](https://t.me/SrMateoX_bot)
 - **Entrada admitida:** mensajes de texto y documentos `.pdf`, `.docx` o `.txt`.
   Todo lo demás (notas de voz, fotos, imágenes, audio, video, stickers, otros formatos y PDF
   escaneados sin texto seleccionable) se rechaza con un aviso. No hay OCR ni voz.
-- **Ejemplos desde documento:** durante `/nueva` y `/editar` (agregar ejemplos) también puedes
-  enviar un PDF, DOCX o TXT, incluso justo después de `/nueva` antes de escribir el nombre (en ese
-  caso se propone el nombre del archivo). El bot extrae el texto, lo suma a los ejemplos
-  provisionales y envía un mensaje nuevo: «Documento analizado correctamente… ¿Quieres agregar más
-  ejemplos o terminar?» con los botones **Agregar más** y **Terminar**. Nada se guarda en la base
-  hasta confirmar.
+- **Ejemplos desde documento:** se aceptan PDF, DOCX o TXT en el paso 3 de `/nueva` y al agregar
+  ejemplos con `/editar`, siempre después de elegir **Agregar ejemplos**. El bot extrae el texto, lo
+  suma a los ejemplos provisionales y envía un mensaje nuevo: «Documento analizado correctamente…»
+  con el nombre de la etiqueta y los botones **Agregar más** y **Terminar**. Si el documento llega
+  antes (paso del nombre o de elegir si lleva ejemplos), no se guarda ni se usa su nombre como
+  etiqueta: el bot lo avisa y recuerda el paso que falta. Nada se guarda en la base hasta confirmar.
 - **Sin etiqueta activa fija:** ante cada texto o documento admitido el bot detecta la entrada,
   muestra las etiquetas del usuario que tengan al menos un ejemplo y pregunta con cuál transcribir.
 - **Se conserva el formato:** texto → mensajes de texto; PDF → PDF; DOCX → DOCX; TXT → TXT.
@@ -28,15 +28,15 @@ Bot: [@SrMateoX_bot](https://t.me/SrMateoX_bot)
     los cambios provisionales y no envía confirmación.
   - Si no hay configuración en curso, solo borra el mensaje `/cancelar`.
 - **Transacciones:** en `/nueva` y al agregar ejemplos en `/editar`, los ejemplos se guardan en
-  memoria hasta pulsar **[Listo]**. Nada se escribe en la base hasta confirmar.
+  memoria hasta pulsar **[Listo]** o **Terminar**. Nada se escribe en la base hasta confirmar.
 
 ### Gestión de etiquetas
 
 | Comando | Flujo |
 | --- | --- |
-| `/nueva` | Pide un nombre único → botones **Agregar ejemplos** (captura textos hasta **[Listo]** y crea etiqueta + ejemplos) o **Crear sin ejemplos**. |
-| `/editar` | Elige etiqueta → **Agregar ejemplos** (hasta **[Listo]**), **Renombrar** (nombre único válido) o **Eliminar ejemplos** (casillas ☐/☑ paginadas, confirmar y borrar seleccionados). |
-| `/eliminar` | Elige etiqueta → confirmación → borra la etiqueta y todos sus ejemplos. |
+| `/nueva` | **Paso 1 de 3:** nombre único (solo texto) → **Paso 2 de 3:** botones **Agregar ejemplos** o **Crear sin ejemplos** → **Paso 3 de 3:** captura de textos o documentos hasta **[Listo]**/**Terminar**, y crea etiqueta + ejemplos. |
+| `/editar` | **Paso 1 de 3:** elige etiqueta → **Paso 2 de 3:** **Agregar ejemplos** (paso 3, hasta **[Listo]**/**Terminar**), **Renombrar** (nombre único válido) o **Eliminar ejemplos** (casillas ☐/☑ paginadas, confirmar y borrar seleccionados). |
+| `/eliminar` | **Paso 1 de 2:** elige etiqueta → **Paso 2 de 2:** confirmación → borra la etiqueta y todos sus ejemplos. |
 
 Cada usuario solo ve y modifica sus propias etiquetas. Los botones usan un token por flujo y las
 acciones se validan contra el usuario y el chat. La interfaz nunca muestra conteos.
