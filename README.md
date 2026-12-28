@@ -12,9 +12,11 @@ Bot: [@SrMateoX_bot](https://t.me/SrMateoX_bot)
   Todo lo demás (notas de voz, fotos, imágenes, audio, video, stickers, otros formatos y PDF
   escaneados sin texto seleccionable) se rechaza con un aviso. No hay OCR ni voz.
 - **Ejemplos desde documento:** durante `/nueva` y `/editar` (agregar ejemplos) también puedes
-  enviar un PDF, DOCX o TXT. El bot extrae el texto, lo suma a los ejemplos provisionales y
-  muestra «Documento analizado correctamente» con los botones **Agregar más** y **Terminar**.
-  Nada se guarda en la base hasta confirmar.
+  enviar un PDF, DOCX o TXT, incluso justo después de `/nueva` antes de escribir el nombre (en ese
+  caso se propone el nombre del archivo). El bot extrae el texto, lo suma a los ejemplos
+  provisionales y envía un mensaje nuevo: «Documento analizado correctamente… ¿Quieres agregar más
+  ejemplos o terminar?» con los botones **Agregar más** y **Terminar**. Nada se guarda en la base
+  hasta confirmar.
 - **Sin etiqueta activa fija:** ante cada texto o documento admitido el bot detecta la entrada,
   muestra las etiquetas del usuario que tengan al menos un ejemplo y pregunta con cuál transcribir.
 - **Se conserva el formato:** texto → mensajes de texto; PDF → PDF; DOCX → DOCX; TXT → TXT.

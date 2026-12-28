@@ -55,6 +55,7 @@ from documents import (
 )
 from llm import LLMError, StyleRewriter
 from utils import (
+    TAG_NAME_MAX_LEN,
     clean_tag_name,
     extension_of,
     preview_text,
@@ -1367,6 +1368,25 @@ async def _edit_or_send_final(callback, context: ContextTypes.DEFAULT_TYPE, text
         pass
 
 
+async def _default_tag_name_from_filename(
+    db: Database, user_id: int, file_name: str
+) -> str:
+    base = file_name.replace("\\", "/").rsplit("/", 1)[-1]
+    stem = base.rsplit(".", 1)[0] if "." in base else base
+    stem = " ".join(stem.replace("_", " ").split())[:TAG_NAME_MAX_LEN].strip()
+    cleaned, error = clean_tag_name(stem)
+    if error or not cleaned:
+        cleaned = "Mi estilo"
+    base = cleaned[:TAG_NAME_MAX_LEN].rstrip() or "Mi estilo"
+    candidate = base
+    counter = 2
+    while await db.find_tag_by_name(user_id, candidate) is not None:
+        suffix = f" {counter}"
+        candidate = base[: TAG_NAME_MAX_LEN - len(suffix)].rstrip() + suffix
+        counter += 1
+    return candidate
+
+
 async def _capture_document_example(
     context: ContextTypes.DEFAULT_TYPE,
     session: ConfigSession,
@@ -1376,6 +1396,7 @@ async def _capture_document_example(
     doc = message.document
     if doc is None:
         return
+    db = get_db(context)
     settings = get_settings(context)
     file_name = doc.file_name or "documento"
     ext = extension_of(file_name)
@@ -1417,6 +1438,14 @@ async def _capture_document_example(
     truncated = len(example) > limit
     if truncated:
         example = example[:limit].rstrip()
+    early_step = session.step in ("nueva_name", "new_choose")
+    if early_step:
+        if session.step == "nueva_name" or not isinstance(session.state.get("name"), str):
+            session.state["name"] = await _default_tag_name_from_filename(
+                db, session.user_id, file_name
+            )
+        session.step = "new_examples"
+        session.state["examples"] = []
     examples = session.state.get("examples")
     if not isinstance(examples, list):
         examples = []
@@ -1425,6 +1454,21 @@ async def _capture_document_example(
     notice = "Documento analizado correctamente y guardado como ejemplo de estilo."
     if truncated:
         notice += f" Se usó un fragmento de hasta {limit} caracteres."
+    if session.step == "new_examples" and early_step:
+        name = session.state.get("name")
+        if isinstance(name, str) and name.strip():
+            notice += f" Etiqueta: «{name}»."
+    # Quita los botones del mensaje anterior y envía una confirmación nueva y visible.
+    prompt_id = session.state.get("prompt_id")
+    if isinstance(prompt_id, int):
+        try:
+            await context.bot.edit_message_text(
+                chat_id=session.chat_id,
+                message_id=prompt_id,
+                text="Documento recibido.",
+            )
+        except TelegramError:
+            pass
     await flow_prompt(
         context,
         session,
@@ -1432,6 +1476,7 @@ async def _capture_document_example(
         "¿Quieres agregar más ejemplos o terminar?\n\n"
         "Usa /cancelar para cancelar.",
         capture_document_keyboard(session.token),
+        edit=False,
     )
 
 
@@ -1481,6 +1526,9 @@ async def handle_config_input(
         return
 
     if step == "nueva_name":
+        if message.document is not None:
+            await _capture_document_example(context, session, message)
+            return
         if text is None:
             await show_step_prompt(context, session, VALUE_STEP_ONLY_TEXT)
             return
@@ -1564,8 +1612,15 @@ async def handle_config_input(
         await flow_prompt(context, session, f"Etiqueta renombrada a «{renamed.name}».", None)
         return
 
+    if step == "new_choose":
+        if message.document is not None:
+            await _capture_document_example(context, session, message)
+            return
+        await show_step_prompt(context, session, BUTTON_STEP_ONLY_TEXT)
+        return
+
     # Pasos que esperan botones: cualquier texto se responde recordando el paso.
-    if step in ("new_choose", "edit_action", "edit_delete_examples", "edit_delete_confirm", "del_confirm"):
+    if step in ("edit_action", "edit_delete_examples", "edit_delete_confirm", "del_confirm"):
         await show_step_prompt(context, session, BUTTON_STEP_ONLY_TEXT)
         return
 
