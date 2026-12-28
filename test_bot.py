@@ -107,6 +107,9 @@ class NewTagFlowTests(BotTestCase):
         self.assertIsNone(h.bot.messages[prompt_id]["markup"])
 
         await h.say("Mi estilo")
+        # La respuesta aparece como mensaje nuevo debajo del nombre y retira el paso 1.
+        self.assertTrue(h.bot.messages[prompt_id]["deleted"])
+        prompt_id = h.last_bot_message()["message_id"]
         self.assertIn("Paso 2 de 3", h.bot.messages[prompt_id]["text"])
         self.assertIn("«Mi estilo»", h.bot.messages[prompt_id]["text"])
         self.assertEqual(await h.db.list_tags(1), [])
@@ -155,6 +158,7 @@ class NewTagFlowTests(BotTestCase):
         h = self.h
         cmd, prompt_id = await self.start_manage("/nueva")
         await h.say("Directo")
+        prompt_id = h.last_bot_message()["message_id"]
         await h.press(prompt_id, label="Crear sin ejemplos")
         tags = await h.db.list_tags(1)
         self.assertEqual([t.name for t in tags], ["Directo"])
@@ -170,24 +174,27 @@ class NewTagFlowTests(BotTestCase):
         cmd, prompt_id = await self.start_manage("/nueva")
 
         await h.say("Existente")
-        self.assertIn("Ya tienes una etiqueta con ese nombre", h.bot.messages[prompt_id]["text"])
+        self.assertIn(
+            "Ya tienes una etiqueta con ese nombre", h.last_bot_message()["text"]
+        )
         self.assertEqual((await h.db.get_config(1)).step, "nueva_name")
         self.assertEqual([t.name for t in await h.db.list_tags(1)], ["Existente"])
 
         await h.say("con / barra")
-        self.assertIn("No se pudo usar ese nombre", h.bot.messages[prompt_id]["text"])
+        self.assertIn("No se pudo usar ese nombre", h.last_bot_message()["text"])
         self.assertEqual((await h.db.get_config(1)).step, "nueva_name")
 
         await h.say("#" + "x" * 40)
-        self.assertIn("demasiado largo", h.bot.messages[prompt_id]["text"])
+        self.assertIn("demasiado largo", h.last_bot_message()["text"])
         self.assertEqual((await h.db.get_config(1)).step, "nueva_name")
 
         await h.say("   ")
-        self.assertIn("no puede estar vacío", h.bot.messages[prompt_id]["text"])
+        self.assertIn("no puede estar vacío", h.last_bot_message()["text"])
         self.assertEqual((await h.db.get_config(1)).step, "nueva_name")
 
         # El nombre de otro usuario no bloquea al mío; el # inicial se quita.
         await h.say("#DeOtro")
+        prompt_id = h.last_bot_message()["message_id"]
         self.assertIn("«DeOtro»", h.bot.messages[prompt_id]["text"])
         self.assertEqual((await h.db.get_config(1)).step, "new_choose")
 
@@ -202,6 +209,7 @@ class NewTagFlowTests(BotTestCase):
         h = self.h
         cmd, prompt_id = await self.start_manage("/nueva")
         await h.say("Vacía")
+        prompt_id = h.last_bot_message()["message_id"]
         await h.press(prompt_id, label="Agregar ejemplos")
         cb = await h.press(prompt_id, label="Listo")
         self.assertTrue(cb.answers[-1]["show_alert"])
@@ -231,6 +239,7 @@ class NewTagFlowTests(BotTestCase):
                 h.bot.files[file_id] = data
                 cmd, prompt_id = await self.start_manage("/nueva")
                 await h.say(name)
+                prompt_id = h.last_bot_message()["message_id"]
                 await h.press(prompt_id, label="Agregar ejemplos")
                 await h.say(
                     document=FakeDocument(
@@ -271,25 +280,39 @@ class NewTagFlowTests(BotTestCase):
         self.assertIsNone(session.state.get("name"))
         self.assertFalse(session.state.get("examples"))
         self.assertEqual(await h.db.list_tags(1), [])
-        text = h.bot.messages[prompt_id]["text"]
+        warning = h.last_bot_message()
+        self.assertNotEqual(warning["message_id"], prompt_id)
+        self.assertTrue(h.bot.messages[prompt_id]["deleted"])
+        text = warning["text"]
         self.assertIn("Paso 1 de 3", text)
         self.assertIn("Primero necesito el nombre", text)
         self.assertIn("Escribe el nombre", text)
-        self.assertEqual(h.buttons(prompt_id), [])
+        self.assertEqual(h.buttons(warning["message_id"]), [])
 
         # El nombre sigue siendo el que escribe el usuario, no el archivo.
         await h.say("humor")
         session = await h.db.get_config(1)
         self.assertEqual(session.step, "new_choose")
         self.assertEqual(session.state["name"], "humor")
-        self.assertIn("«humor»", h.bot.messages[prompt_id]["text"])
+        step2 = h.last_bot_message()
+        self.assertNotEqual(step2["message_id"], warning["message_id"])
+        self.assertTrue(h.bot.messages[warning["message_id"]]["deleted"])
+        self.assertIn("Paso 2 de 3", step2["text"])
+        self.assertIn("«humor»", step2["text"])
+        self.assertEqual(
+            [b.text for b in h.buttons(step2["message_id"])],
+            ["Agregar ejemplos", "Crear sin ejemplos"],
+        )
 
     async def test_paso_2_exige_boton_y_conserva_nombre_humor(self):
         h = self.h
-        cmd, prompt_id = await self.start_manage("/nueva")
+        cmd, first_prompt_id = await self.start_manage("/nueva")
         await h.say("humor")
         self.assertEqual((await h.db.get_config(1)).step, "new_choose")
         self.assertEqual((await h.db.get_config(1)).state["name"], "humor")
+        self.assertTrue(h.bot.messages[first_prompt_id]["deleted"])
+        prompt_id = h.last_bot_message()["message_id"]
+        self.assertIn("«humor»", h.bot.messages[prompt_id]["text"])
 
         filename = "El infierno verde en Cuba. Crónica.txt"
         data = render_document("Ejemplo de estilo desde archivo.", ".txt")
@@ -303,6 +326,8 @@ class NewTagFlowTests(BotTestCase):
         self.assertEqual(session.state["name"], "humor")
         self.assertFalse(session.state.get("examples"))
         self.assertEqual(await h.db.list_tags(1), [])
+        self.assertTrue(h.bot.messages[prompt_id]["deleted"])
+        prompt_id = h.last_bot_message()["message_id"]
         text = h.bot.messages[prompt_id]["text"]
         self.assertIn("Paso 2 de 3", text)
         self.assertIn("ya está confirmado", text.lower())
@@ -340,6 +365,7 @@ class NewTagFlowTests(BotTestCase):
         h = self.h
         cmd, prompt_id = await self.start_manage("/nueva")
         await h.say("Con fallos")
+        prompt_id = h.last_bot_message()["message_id"]
         await h.press(prompt_id, label="Agregar ejemplos")
 
         scanned = render_document("", ".pdf")
@@ -347,16 +373,16 @@ class NewTagFlowTests(BotTestCase):
         await h.say(
             document=FakeDocument("scan-example", "escaneado.pdf", "application/pdf", len(scanned))
         )
-        self.assertIn("No se pudo analizar el documento", h.bot.messages[prompt_id]["text"])
+        self.assertIn("No se pudo analizar el documento", h.last_bot_message()["text"])
 
         h.bot.files["bad-example"] = b"esto no es un docx"
         await h.say(
             document=FakeDocument("bad-example", "roto.docx", "application/octet-stream", 19)
         )
-        self.assertIn("No se pudo analizar el documento", h.bot.messages[prompt_id]["text"])
+        self.assertIn("No se pudo analizar el documento", h.last_bot_message()["text"])
 
         await h.say(document=FakeDocument("doc-malo", "contrato.doc", "application/msword", 10))
-        self.assertIn("Formato no admitido", h.bot.messages[prompt_id]["text"])
+        self.assertIn("Formato no admitido", h.last_bot_message()["text"])
         self.assertEqual((await h.db.get_config(1)).state.get("examples"), [])
 
         await h.say("texto válido")
@@ -376,8 +402,9 @@ class NewTagFlowTests(BotTestCase):
         old_picker = h.last_picker()["message_id"]
         old_pending = picker_pending_id(h, old_picker)
 
-        cmd, prompt_id = await self.start_manage("/nueva")
+        cmd, first_prompt_id = await self.start_manage("/nueva")
         name = await h.say("Temporal")
+        prompt_id = h.last_bot_message()["message_id"]
         await h.press(prompt_id, label="Agregar ejemplos")
         ex1 = await h.say("ejemplo uno")
         ex2 = await h.say("ejemplo dos")
@@ -396,6 +423,7 @@ class NewTagFlowTests(BotTestCase):
         cancel = await h.say("/cancelar")
         for mid in (
             cmd.message_id,
+            first_prompt_id,
             prompt_id,
             name.message_id,
             ex1.message_id,
@@ -447,25 +475,27 @@ class NewTagFlowTests(BotTestCase):
         cmd, prompt_id = await self.start_manage("/nueva")
 
         await h.say(document=FakeDocument("f1", "a.pdf", "application/pdf", 10))
-        self.assertIn("Escribe el nombre", h.bot.messages[prompt_id]["text"])
+        self.assertIn("Escribe el nombre", h.last_bot_message()["text"])
         self.assertEqual((await h.db.get_config(1)).step, "nueva_name")
 
         await h.say("Nombre en el pie", media={"photo": [object()]})
-        self.assertIn("Escribe el nombre", h.bot.messages[prompt_id]["text"])
+        self.assertIn("Escribe el nombre", h.last_bot_message()["text"])
         self.assertEqual((await h.db.get_config(1)).step, "nueva_name")
 
         await h.say("Con media")
         self.assertEqual((await h.db.get_config(1)).step, "new_choose")
+        prompt_id = h.last_bot_message()["message_id"]
         await h.say("pie de foto", media={"photo": [object()]})
-        self.assertIn("Paso 2 de 3", h.bot.messages[prompt_id]["text"])
-        self.assertIn("ya está confirmado", h.bot.messages[prompt_id]["text"].lower())
+        self.assertIn("Paso 2 de 3", h.last_bot_message()["text"])
+        self.assertIn("ya está confirmado", h.last_bot_message()["text"].lower())
         self.assertEqual((await h.db.get_config(1)).step, "new_choose")
+        prompt_id = h.last_bot_message()["message_id"]
         await h.press(prompt_id, label="Agregar ejemplos")
 
         await h.say("pie de foto", media={"photo": [object()]})
-        self.assertIn("no fotos", h.bot.messages[prompt_id]["text"])
+        self.assertIn("no fotos", h.last_bot_message()["text"])
         await h.say(media={"voice": object()})
-        self.assertIn("no fotos", h.bot.messages[prompt_id]["text"])
+        self.assertIn("no fotos", h.last_bot_message()["text"])
         await h.say(media={"sticker": object()})
         self.assertEqual((await h.db.get_config(1)).state.get("examples"), [])
 
@@ -598,23 +628,32 @@ class EditFlowTests(BotTestCase):
         self.assertIsNone(h.bot.messages[prompt_id]["markup"])
 
         dup = await h.say("Otro")
-        self.assertIn("Ya tienes una etiqueta con ese nombre", h.bot.messages[prompt_id]["text"])
+        self.assertIn(
+            "Ya tienes una etiqueta con ese nombre", h.last_bot_message()["text"]
+        )
+        self.assertTrue(h.bot.messages[prompt_id]["deleted"])
         same = await h.say(" original ")
-        self.assertIn("Ese es el nombre actual", h.bot.messages[prompt_id]["text"])
+        self.assertIn("Ese es el nombre actual", h.last_bot_message()["text"])
         invalido = await h.say("a/b")
-        self.assertIn("No se pudo usar ese nombre", h.bot.messages[prompt_id]["text"])
+        self.assertIn("No se pudo usar ese nombre", h.last_bot_message()["text"])
+        last_prompt = h.last_bot_message()["message_id"]
         self.assertEqual((await h.db.get_tag(1, tag.id)).name, "Original")
         self.assertEqual((await h.db.get_tag(1, other.id)).name, "Otro")
         self.assertEqual((await h.db.get_config(1)).step, "edit_rename")
 
         ok = await h.say("  Nuevo   Nombre ")
-        self.assertEqual(h.bot.messages[prompt_id]["text"], "Etiqueta renombrada a «Nuevo Nombre».")
+        final = h.last_bot_message()
+        self.assertEqual(final["text"], "Etiqueta renombrada a «Nuevo Nombre».")
+        self.assertTrue(h.bot.messages[last_prompt]["deleted"])
+        self.assertNotIn(final["message_id"], (prompt_id, last_prompt))
         self.assertEqual((await h.db.get_tag(1, tag.id)).name, "Nuevo Nombre")
         self.assertEqual((await h.db.get_tag(1, other.id)).name, "Otro")
         self.assertEqual(len(await h.db.list_examples(1, tag.id)), 1)
-        self.assertIsNone(h.bot.messages[prompt_id]["markup"])
+        self.assertIsNone(final["markup"])
         self.assertIsNone(await h.db.get_config(1))
-        self.assertEqual([m["message_id"] for m in h.active_bot_messages()], [prompt_id])
+        self.assertEqual(
+            [m["message_id"] for m in h.active_bot_messages()], [final["message_id"]]
+        )
         # Los mensajes del flujo completado no se borran solos.
         for m in (cmd, dup, same, invalido, ok):
             self.assertFalse(h.bot.messages[m.message_id]["deleted"])
@@ -1271,16 +1310,19 @@ class UserIsolationTests(BotTestCase):
         h = self.h
         # Usuario 2 inicia un flujo.
         c2 = await h.say("/nueva", user_id=2)
-        p2 = h.last_bot_message()["message_id"]
+        p2_step1 = h.last_bot_message()["message_id"]
         n2 = await h.say("Estilo2", user_id=2)
+        p2 = h.last_bot_message()["message_id"]
+        self.assertTrue(h.bot.messages[p2_step1]["deleted"])
         self.assertEqual((await h.db.get_config(2)).step, "new_choose")
 
         # Usuario 1 inicia y cancela el suyo.
         c1 = await h.say("/nueva", user_id=1)
         p1 = h.last_bot_message()["message_id"]
         n1 = await h.say("Estilo1", user_id=1)
+        p1_step2 = h.last_bot_message()["message_id"]
         x1 = await h.say("/cancelar", user_id=1)
-        for mid in (c1.message_id, p1, n1.message_id, x1.message_id):
+        for mid in (c1.message_id, p1, p1_step2, n1.message_id, x1.message_id):
             self.assertTrue(h.bot.messages[mid]["deleted"], f"no se borró {mid}")
         self.assertIsNone(await h.db.get_config(1))
 

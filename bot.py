@@ -448,18 +448,19 @@ async def flow_prompt(
     return sent.message_id
 
 
-async def _replace_with_example_confirmation(
+async def _replace_flow_prompt(
     context: ContextTypes.DEFAULT_TYPE,
     session: ConfigSession,
     text: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
 ) -> int:
-    """Envía una confirmación nueva y visible, y retira el mensaje anterior."""
+    """Envía un mensaje nuevo y visible para el paso actual y retira el anterior."""
     old_prompt_id = session.state.get("prompt_id")
     new_prompt_id = await flow_prompt(
         context,
         session,
         text,
-        capture_document_keyboard(session.token),
+        reply_markup,
         edit=False,
     )
     if isinstance(old_prompt_id, int) and old_prompt_id != new_prompt_id:
@@ -472,32 +473,72 @@ async def _replace_with_example_confirmation(
     return new_prompt_id
 
 
+async def _replace_with_example_confirmation(
+    context: ContextTypes.DEFAULT_TYPE,
+    session: ConfigSession,
+    text: str,
+) -> int:
+    """Envía una confirmación nueva y visible, y retira el mensaje anterior."""
+    return await _replace_flow_prompt(
+        context, session, text, capture_document_keyboard(session.token)
+    )
+
+
+async def _replace_flow_prompt_and_close(
+    context: ContextTypes.DEFAULT_TYPE,
+    session: ConfigSession,
+    text: str,
+) -> None:
+    """Cierra el flujo con un mensaje nuevo visible y retira el aviso anterior."""
+    old_prompt_id = session.state.get("prompt_id")
+    try:
+        await context.bot.send_message(chat_id=session.chat_id, text=text)
+    except TelegramError:
+        return
+    if isinstance(old_prompt_id, int):
+        try:
+            await context.bot.delete_message(
+                chat_id=session.chat_id, message_id=old_prompt_id
+            )
+        except TelegramError:
+            pass
+
+
 async def show_step_prompt(
     context: ContextTypes.DEFAULT_TYPE,
     session: ConfigSession,
     warning: str | None = None,
+    *,
+    fresh: bool = False,
 ) -> None:
+    """Muestra el paso actual.
+
+    Con ``fresh=True`` (entradas de texto o documentos del usuario) se envía un
+    mensaje nuevo y visible; con ``fresh=False`` (pulsaciones de botones) se
+    edita el mensaje existente.
+    """
     db = get_db(context)
     prefix = (warning.strip() + "\n\n") if warning and warning.strip() else ""
     step = session.step
     token = session.token
 
+    async def display(text: str, reply_markup: InlineKeyboardMarkup | None = None) -> None:
+        if fresh:
+            await _replace_flow_prompt(context, session, text, reply_markup)
+        else:
+            await flow_prompt(context, session, text, reply_markup)
+
     if step in ("new_examples", "edit_add_examples"):
-        await flow_prompt(context, session, prefix + capture_prompt(session), capture_keyboard(token))
+        await display(prefix + capture_prompt(session), capture_keyboard(token))
         return
 
     if step == "nueva_name":
-        await flow_prompt(context, session, prefix + ASK_NEW_NAME, None)
+        await display(prefix + ASK_NEW_NAME, None)
         return
 
     if step == "new_choose":
         name = _session_tag_name(session) or ""
-        await flow_prompt(
-            context,
-            session,
-            prefix + new_choose_text(name),
-            new_choose_keyboard(token),
-        )
+        await display(prefix + new_choose_text(name), new_choose_keyboard(token))
         return
 
     if step in ("edit_pick_tag", "del_pick_tag"):
@@ -508,12 +549,7 @@ async def show_step_prompt(
             return
         action = "et" if step == "edit_pick_tag" else "dt"
         question = EDIT_PICK_TEXT if step == "edit_pick_tag" else DELETE_PICK_TEXT
-        await flow_prompt(
-            context,
-            session,
-            prefix + question,
-            tag_picker_keyboard(tags, token, action),
-        )
+        await display(prefix + question, tag_picker_keyboard(tags, token, action))
         return
 
     tag: Tag | None = None
@@ -525,12 +561,7 @@ async def show_step_prompt(
             await db.clear_config(session.user_id)
             await flow_prompt(context, session, prefix + "La etiqueta ya no está disponible.", None)
             return
-        await flow_prompt(
-            context,
-            session,
-            prefix + edit_action_text(tag.name),
-            edit_action_keyboard(token),
-        )
+        await display(prefix + edit_action_text(tag.name), edit_action_keyboard(token))
         return
 
     if step == "edit_rename":
@@ -538,12 +569,7 @@ async def show_step_prompt(
             await db.clear_config(session.user_id)
             await flow_prompt(context, session, prefix + "La etiqueta ya no está disponible.", None)
             return
-        await flow_prompt(
-            context,
-            session,
-            prefix + rename_prompt_text(tag.name),
-            None,
-        )
+        await display(prefix + rename_prompt_text(tag.name), None)
         return
 
     if step == "edit_delete_examples":
@@ -555,7 +581,7 @@ async def show_step_prompt(
             )
             return
         view_text, view_markup = build_delete_examples_view(session, tag, examples)
-        await flow_prompt(context, session, prefix + view_text, view_markup)
+        await display(prefix + view_text, view_markup)
         return
 
     if step in ("edit_delete_confirm", "del_confirm"):
@@ -564,16 +590,12 @@ async def show_step_prompt(
             await flow_prompt(context, session, prefix + "La etiqueta ya no está disponible.", None)
             return
         if step == "edit_delete_confirm":
-            await flow_prompt(
-                context,
-                session,
+            await display(
                 prefix + f"Paso 3 de 3 — ¿Eliminar los ejemplos seleccionados de «{tag.name}»?",
                 edit_delete_confirm_keyboard(token),
             )
         else:
-            await flow_prompt(
-                context,
-                session,
+            await display(
                 prefix + delete_confirm_text(tag.name),
                 delete_tag_confirm_keyboard(token),
             )
@@ -1477,38 +1499,46 @@ async def _capture_document_example(
     file_name = doc.file_name or "documento"
     ext = extension_of(file_name)
     if ext not in ALLOWED_EXTENSIONS:
-        await show_step_prompt(context, session, REJECTED_FORMAT_TEXT)
+        await show_step_prompt(context, session, REJECTED_FORMAT_TEXT, fresh=True)
         return
     if doc.file_size is not None and doc.file_size > settings.max_document_bytes:
-        await show_step_prompt(context, session, FILE_TOO_LARGE_TEXT)
+        await show_step_prompt(context, session, FILE_TOO_LARGE_TEXT, fresh=True)
         return
     try:
         tg_file = await context.bot.get_file(doc.file_id)
         if tg_file.file_size is not None and tg_file.file_size > settings.max_document_bytes:
-            await show_step_prompt(context, session, FILE_TOO_LARGE_TEXT)
+            await show_step_prompt(context, session, FILE_TOO_LARGE_TEXT, fresh=True)
             return
         data = bytes(await tg_file.download_as_bytearray())
     except TelegramError:
         await show_step_prompt(
-            context, session, "No se pudo descargar el documento desde Telegram."
+            context,
+            session,
+            "No se pudo descargar el documento desde Telegram.",
+            fresh=True,
         )
         return
     if not data:
-        await show_step_prompt(context, session, "El archivo está vacío.")
+        await show_step_prompt(context, session, "El archivo está vacío.", fresh=True)
         return
     if len(data) > settings.max_document_bytes:
-        await show_step_prompt(context, session, FILE_TOO_LARGE_TEXT)
+        await show_step_prompt(context, session, FILE_TOO_LARGE_TEXT, fresh=True)
         return
     try:
         extracted = extract_text(data, file_name)
     except DocumentError as exc:
         await show_step_prompt(
-            context, session, f"No se pudo analizar el documento: {exc.user_message}"
+            context,
+            session,
+            f"No se pudo analizar el documento: {exc.user_message}",
+            fresh=True,
         )
         return
     example = extracted.strip()
     if not example:
-        await show_step_prompt(context, session, "El documento no contiene texto.")
+        await show_step_prompt(
+            context, session, "El documento no contiene texto.", fresh=True
+        )
         return
     limit = max(1, int(settings.max_example_item_chars))
     truncated = len(example) > limit
@@ -1562,14 +1592,17 @@ async def handle_config_input(
             await _capture_document_example(context, session, message)
             return
         if text is None:
-            await show_step_prompt(context, session, CAPTURE_ONLY_TEXT)
+            await show_step_prompt(context, session, CAPTURE_ONLY_TEXT, fresh=True)
             return
         example = text.strip()
         if not example:
             return
         if len(example) > settings.max_example_item_chars:
             await show_step_prompt(
-                context, session, "El ejemplo es demasiado largo. Envía un texto más corto."
+                context,
+                session,
+                "El ejemplo es demasiado largo. Envía un texto más corto.",
+                fresh=True,
             )
             return
         examples = session.state.get("examples")
@@ -1589,7 +1622,7 @@ async def handle_config_input(
                 if message.document is not None
                 else NAME_STEP_ONLY_TEXT
             )
-            await show_step_prompt(context, session, warning)
+            await show_step_prompt(context, session, warning, fresh=True)
             return
         name, error = clean_tag_name(text)
         if error or not name:
@@ -1597,6 +1630,7 @@ async def handle_config_input(
                 context,
                 session,
                 f"No se pudo usar ese nombre: {error or 'nombre inválido.'}",
+                fresh=True,
             )
             return
         existing = await db.find_tag_by_name(user_id, name)
@@ -1605,26 +1639,24 @@ async def handle_config_input(
                 context,
                 session,
                 "Ya tienes una etiqueta con ese nombre. Envía otro nombre.",
+                fresh=True,
             )
             return
         session.state["name"] = name
         session.step = "new_choose"
-        await flow_prompt(
-            context,
-            session,
-            new_choose_text(name),
-            new_choose_keyboard(session.token),
-        )
+        await show_step_prompt(context, session, fresh=True)
         return
 
     if step == "edit_rename":
         if text is None:
-            await show_step_prompt(context, session, VALUE_STEP_ONLY_TEXT)
+            await show_step_prompt(context, session, VALUE_STEP_ONLY_TEXT, fresh=True)
             return
         tag = await db.get_tag(user_id, session.tag_id) if session.tag_id is not None else None
         if tag is None:
             await db.clear_config(user_id)
-            await flow_prompt(context, session, "La etiqueta ya no está disponible.", None)
+            await _replace_flow_prompt_and_close(
+                context, session, "La etiqueta ya no está disponible."
+            )
             return
         new_name, error = clean_tag_name(text)
         if error or not new_name:
@@ -1632,6 +1664,7 @@ async def handle_config_input(
                 context,
                 session,
                 f"No se pudo usar ese nombre: {error or 'nombre inválido.'}",
+                fresh=True,
             )
             return
         existing = await db.find_tag_by_name(user_id, new_name)
@@ -1640,7 +1673,7 @@ async def handle_config_input(
                 msg = "Ese es el nombre actual. Envía un nombre diferente."
             else:
                 msg = "Ya tienes una etiqueta con ese nombre. Envía otro nombre."
-            await show_step_prompt(context, session, msg)
+            await show_step_prompt(context, session, msg, fresh=True)
             return
         try:
             renamed = await db.rename_tag(user_id, tag.id, new_name)
@@ -1649,14 +1682,19 @@ async def handle_config_input(
                 context,
                 session,
                 "Ya tienes una etiqueta con ese nombre. Envía otro nombre.",
+                fresh=True,
             )
             return
         except NotFoundError:
             await db.clear_config(user_id)
-            await flow_prompt(context, session, "La etiqueta ya no está disponible.", None)
+            await _replace_flow_prompt_and_close(
+                context, session, "La etiqueta ya no está disponible."
+            )
             return
         await db.clear_config(user_id)
-        await flow_prompt(context, session, f"Etiqueta renombrada a «{renamed.name}».", None)
+        await _replace_flow_prompt_and_close(
+            context, session, f"Etiqueta renombrada a «{renamed.name}»."
+        )
         return
 
     if step == "new_choose":
@@ -1666,24 +1704,26 @@ async def handle_config_input(
             if message.document is not None
             else NEW_CHOOSE_GUARD_TEXT.format(name=name)
         )
-        await show_step_prompt(context, session, warning)
+        await show_step_prompt(context, session, warning, fresh=True)
         return
 
     # Pasos que esperan botones: cualquier texto se responde recordando el paso.
-    if step in ("edit_action", "edit_delete_examples", "edit_delete_confirm", "del_confirm"):
-        await show_step_prompt(context, session, BUTTON_STEP_ONLY_TEXT)
-        return
-
-    if step in ("edit_pick_tag", "del_pick_tag"):
-        await show_step_prompt(context, session, BUTTON_STEP_ONLY_TEXT)
+    if step in (
+        "edit_action",
+        "edit_delete_examples",
+        "edit_delete_confirm",
+        "del_confirm",
+        "edit_pick_tag",
+        "del_pick_tag",
+    ):
+        await show_step_prompt(context, session, BUTTON_STEP_ONLY_TEXT, fresh=True)
         return
 
     await db.clear_config(user_id)
-    await flow_prompt(
+    await _replace_flow_prompt_and_close(
         context,
         session,
         "La configuración ya no es válida. Puedes empezar de nuevo con /nueva, /editar o /eliminar.",
-        None,
     )
 
 
