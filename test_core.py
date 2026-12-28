@@ -414,7 +414,10 @@ class StyleRewriterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sleeps, [])
         self.assertEqual(len(seen), 1)
         req = seen[0]
-        self.assertEqual(str(req.url), "https://openrouter.ai/api/v1/chat/completions")
+        self.assertEqual(
+            str(req.url),
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        )
         self.assertEqual(req.headers["authorization"], "Bearer k-test")
         self.assertEqual(req.headers["http-referer"], "https://github.com/yoa07x/bot-transcriptor")
         body = json.loads(req.content)

@@ -37,19 +37,20 @@ acciones se validan contra el usuario y el chat. La interfaz nunca muestra conte
 
 ## Modelo
 
-Reescritura con una API compatible con OpenAI (por defecto OpenRouter, capa gratuita):
+Reescritura con la API compatible con OpenAI de Google Gemini (Google AI Studio):
 
-- Principal: `google/gemma-4-31b-it:free`
-- Respaldos: `google/gemma-4-26b-a4b-it:free`, `nvidia/nemotron-3-ultra-550b-a55b:free`
+- Endpoint: `https://generativelanguage.googleapis.com/v1beta/openai`
+- Principal: `gemini-3.5-flash-lite`
+- Respaldo: `gemini-flash-lite-latest`
 
 `llm.py` limita las peticiones por minuto, reintenta con espera exponencial ante 429/5xx/red y
 pasa al siguiente modelo. Fragmenta documentos largos por párrafos. Las etiquetas de ejemplo se
 seleccionan dentro de un presupuesto de caracteres y el prompt pide conservar hechos, cifras y
 formato básico (títulos y listas).
 
-> Aviso: los modelos gratuitos de OpenRouter pueden estar limitados o no disponibles por momentos,
-> y según la configuración de privacidad de tu cuenta el proveedor podría registrar o usar los
-> prompts. Revisa esa configuración antes de enviar documentos sensibles.
+> Aviso: la disponibilidad y los límites dependen de tu cuenta de Google AI Studio. Según la
+> configuración de tu cuenta, el proveedor podría registrar o usar los prompts. Revisa esa
+> configuración antes de enviar documentos sensibles.
 
 ## Estructura
 

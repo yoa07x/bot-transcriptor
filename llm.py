@@ -1,4 +1,4 @@
-"""Reescritura de estilo mediante una API compatible con OpenAI (OpenRouter)."""
+"""Reescritura de estilo mediante una API compatible con OpenAI (Google Gemini)."""
 
 from __future__ import annotations
 

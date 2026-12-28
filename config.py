@@ -6,11 +6,9 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_MODEL = "google/gemma-4-31b-it:free"
-DEFAULT_FALLBACK_MODELS = (
-    "google/gemma-4-26b-a4b-it:free",
-    "nvidia/nemotron-3-ultra-550b-a55b:free",
-)
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_FALLBACK_MODELS = ("gemini-flash-lite-latest",)
+DEFAULT_LLM_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 ALLOWED_EXTENSIONS = (".pdf", ".docx", ".txt")
 TELEGRAM_FILE_LIMIT_BYTES = 20 * 1024 * 1024
 TELEGRAM_SAFE_TEXT_CHUNK = 3800
@@ -49,7 +47,7 @@ load_dotenv_file()
 class Settings:
     bot_token: str
     llm_api_key: str
-    llm_base_url: str = "https://openrouter.ai/api/v1"
+    llm_base_url: str = DEFAULT_LLM_BASE_URL
     llm_model: str = DEFAULT_MODEL
     llm_fallback_models: tuple[str, ...] = DEFAULT_FALLBACK_MODELS
     llm_timeout_seconds: float = 150.0
@@ -120,7 +118,7 @@ def load_settings(*, require_llm_key: bool = True) -> Settings:
     return Settings(
         bot_token=bot_token,
         llm_api_key=llm_api_key,
-        llm_base_url=os.getenv("LLM_BASE_URL", "https://openrouter.ai/api/v1").strip().rstrip("/"),
+        llm_base_url=os.getenv("LLM_BASE_URL", DEFAULT_LLM_BASE_URL).strip().rstrip("/") or DEFAULT_LLM_BASE_URL,
         llm_model=os.getenv("LLM_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL,
         llm_fallback_models=fallbacks,
         llm_timeout_seconds=_get_float("LLM_TIMEOUT_SECONDS", 150.0),
