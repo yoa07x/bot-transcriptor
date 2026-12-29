@@ -366,6 +366,20 @@ class LLMUnitTests(unittest.TestCase):
         with self.assertRaises(LLMError):
             build_messages("Texto", [])
 
+    def test_prompt_deduce_estilo_y_humor_de_los_ejemplos(self):
+        system = build_messages("Texto", ["Ejemplo"])[0]["content"]
+        self.assertIn("ejemplos proporcionados", system)
+        self.assertIn("humor", system)
+        self.assertIn("No agregues información nueva", system)
+
+    def test_ejemplo_largo_cabe_completo_con_limites_por_defecto(self):
+        cfg = make_settings()
+        ejemplo = "a" * 17953
+        self.assertEqual(
+            select_examples([ejemplo], cfg.max_example_chars, cfg.max_example_item_chars),
+            [ejemplo],
+        )
+
     def test_split_into_chunks_respeta_limite_y_contenido(self):
         text = " ".join(f"palabra{i}" for i in range(500))
         chunks = split_into_chunks(text, 500)

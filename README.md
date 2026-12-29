@@ -55,9 +55,11 @@ El orden de intentos es: Gemini principal y su respaldo; si ambos fallan (por ej
 diaria agotada) y Groq está configurado, prueba los modelos de Groq.
 
 `llm.py` limita las peticiones por minuto, reintenta con espera exponencial ante 429/5xx/red y
-pasa al siguiente modelo. Fragmenta documentos largos por párrafos. Las etiquetas de ejemplo se
-seleccionan dentro de un presupuesto de caracteres y el prompt pide conservar hechos, cifras y
-formato básico (títulos y listas).
+pasa al siguiente modelo. Fragmenta documentos largos por párrafos. El estilo (género, tono, voz,
+humor y recursos expresivos) se deduce solo del contenido de los ejemplos de la etiqueta, nunca de
+su nombre. Los ejemplos se seleccionan dentro de un presupuesto de caracteres (por defecto 24 000
+en total y 20 000 por ejemplo, suficiente para un texto de ejemplo completo) y el prompt pide
+conservar hechos, cifras y formato básico (títulos y listas).
 
 > Aviso: la disponibilidad y los límites dependen de tu cuenta de Google AI Studio. Según la
 > configuración de tu cuenta, el proveedor podría registrar o usar los prompts. Revisa esa
