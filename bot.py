@@ -774,7 +774,10 @@ MEDIA_ATTRIBUTES = (
 
 
 def _is_unsupported_media(message: Message) -> bool:
-    if any(getattr(message, attr, None) is not None for attr in MEDIA_ATTRIBUTES):
+    # En los mensajes de texto reales python-telegram-bot devuelve listas
+    # vacías (p. ej. ``photo == []``/``()``) en lugar de ``None``; solo se
+    # considera multimedia si el atributo tiene contenido.
+    if any(getattr(message, attr, None) for attr in MEDIA_ATTRIBUTES):
         return True
     try:
         return message.effective_attachment is not None

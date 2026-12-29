@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 
+from telegram import Message
 from telegram.constants import ChatType
 
 import bot as botmod
@@ -1373,6 +1374,32 @@ class UserIsolationTests(BotTestCase):
         self.assertIsNotNone(await h.db.find_tag_by_name(1, "Nueva"))
         self.assertIsNotNone(await h.db.get_tag(1, button and 1))
         _ = c1
+
+
+class RealMessageMediaTests(unittest.IsolatedAsyncioTestCase):
+    """Los mensajes de texto reales de python-telegram-bot no son multimedia."""
+
+    def test_texto_real_no_es_multimedia(self):
+        raw = {
+            "message_id": 1,
+            "date": 1,
+            "chat": {"id": 1, "type": "private"},
+            "from": {"id": 1, "is_bot": False, "first_name": "U"},
+            "text": "hola",
+        }
+        m = Message.de_json(raw, None)
+        self.assertFalse(botmod._is_unsupported_media(m))
+
+    def test_foto_real_si_es_multimedia(self):
+        raw = {
+            "message_id": 2,
+            "date": 1,
+            "chat": {"id": 1, "type": "private"},
+            "from": {"id": 1, "is_bot": False, "first_name": "U"},
+            "photo": [{"file_id": "a", "file_size": 1, "file_unique_id": "u", "width": 1, "height": 1}],
+        }
+        m = Message.de_json(raw, None)
+        self.assertTrue(botmod._is_unsupported_media(m))
 
 
 if __name__ == "__main__":
