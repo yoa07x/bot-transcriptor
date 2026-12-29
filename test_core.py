@@ -368,9 +368,9 @@ class LLMUnitTests(unittest.TestCase):
 
     def test_prompt_deduce_estilo_y_humor_de_los_ejemplos(self):
         system = build_messages("Texto", ["Ejemplo"])[0]["content"]
-        self.assertIn("ejemplos proporcionados", system)
-        self.assertIn("humor", system)
-        self.assertIn("No agregues información nueva", system)
+        self.assertIn("Deduce el estilo solo de los ejemplos", system)
+        self.assertIn("humorísticos", system)
+        self.assertIn("no inventes datos", system)
 
     def test_ejemplo_largo_cabe_completo_con_limites_por_defecto(self):
         cfg = make_settings()

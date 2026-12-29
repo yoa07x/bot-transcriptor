@@ -45,6 +45,34 @@ class BotTestCase(unittest.IsolatedAsyncioTestCase):
         return cmd, prompt["message_id"]
 
 
+class LongExampleStorageTests(BotTestCase):
+    settings_kwargs = {"max_example_item_chars": 50, "max_example_chars": 100}
+
+    async def test_documento_ejemplo_se_guarda_completo_sin_recortar(self):
+        h = self.h
+        sample = "Frase de un ejemplo bastante larga para superar el límite. " * 5
+        data = render_document(sample, ".txt")
+        h.bot.files["doc-long"] = data
+        await self.start_manage("/nueva")
+        await h.say("Estilo largo")
+        prompt_id = h.last_bot_message()["message_id"]
+        await h.press(prompt_id, label="Agregar ejemplos")
+        await h.say(
+            document=FakeDocument("doc-long", "largo.txt", "text/plain", len(data))
+        )
+        confirm = h.last_bot_message()
+        self.assertIn("Documento analizado correctamente", confirm["text"])
+        self.assertNotIn("fragmento", confirm["text"].lower())
+        await h.press(confirm["message_id"], label="Terminar")
+        tag = await h.db.find_tag_by_name(1, "Estilo largo")
+        self.assertIsNotNone(tag)
+        examples = await h.db.list_examples(1, tag.id)
+        self.assertEqual(
+            [e.text for e in examples], [extract_text(data, "largo.txt")]
+        )
+        self.assertGreater(len(examples[0].text), 50)
+
+
 # ================================================================ comandos
 class MenuTests(BotTestCase):
     def test_menu_visible_solo_tres_comandos(self):

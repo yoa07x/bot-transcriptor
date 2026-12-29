@@ -60,7 +60,7 @@ class Settings:
     groq_models: tuple[str, ...] = DEFAULT_GROQ_MODELS
     llm_timeout_seconds: float = 150.0
     llm_max_tokens: int = 4096
-    llm_temperature: float = 0.7
+    llm_temperature: float = 0.8
     llm_reasoning_effort: str = ""
     llm_min_request_interval: float = 3.1
     llm_max_attempts_per_model: int = 2
@@ -140,7 +140,7 @@ def load_settings(*, require_llm_key: bool = True) -> Settings:
         groq_models=groq_models,
         llm_timeout_seconds=_get_float("LLM_TIMEOUT_SECONDS", 150.0),
         llm_max_tokens=_get_int("LLM_MAX_TOKENS", 4096),
-        llm_temperature=_get_float("LLM_TEMPERATURE", 0.7),
+        llm_temperature=_get_float("LLM_TEMPERATURE", 0.8),
         llm_reasoning_effort=os.getenv("LLM_REASONING_EFFORT", "").strip(),
         llm_min_request_interval=_get_float("LLM_MIN_REQUEST_INTERVAL", 3.1),
         llm_max_attempts_per_model=max(1, _get_int("LLM_MAX_ATTEMPTS_PER_MODEL", 2)),

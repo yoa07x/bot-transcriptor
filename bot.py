@@ -1543,10 +1543,8 @@ async def _capture_document_example(
             context, session, "El documento no contiene texto.", fresh=True
         )
         return
-    limit = max(1, int(settings.max_example_item_chars))
-    truncated = len(example) > limit
-    if truncated:
-        example = example[:limit].rstrip()
+    # Se guarda el texto completo del documento. El recorte por presupuesto se
+    # hace solo al armar el prompt, para no perder la parte más rica del ejemplo.
     examples = session.state.get("examples")
     if not isinstance(examples, list):
         examples = []
@@ -1558,8 +1556,6 @@ async def _capture_document_example(
         f"Paso 3 de 3 — Documento analizado correctamente y guardado como ejemplo "
         f"de estilo{target}."
     )
-    if truncated:
-        notice += f" Se usó un fragmento de hasta {limit} caracteres."
     await _replace_with_example_confirmation(
         context,
         session,
